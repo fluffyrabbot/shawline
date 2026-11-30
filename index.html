@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Shawline Studio</title>
   <meta name="description" content="A dataflow programming language you draw.">
-  <link rel="preload" href="assets/9a2218df0e63/ShawlineMono.ttf" as="font" type="font/ttf" crossorigin>
-  <link rel="stylesheet" href="assets/9a2218df0e63/style.css">
+  <link rel="preload" href="assets/1d1a7f79f578/ShawlineMono.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="stylesheet" href="assets/1d1a7f79f578/style.css">
   <script>
     // Set the theme before first paint so the page never flashes. Reading
     // storage throws where it is disabled.
@@ -17,7 +17,7 @@
         theme ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
     }
   </script>
-  <script type="module" src="assets/9a2218df0e63/app.js"></script>
+  <script type="module" src="assets/1d1a7f79f578/app.js"></script>
 </head>
 <body>
   <header>
@@ -29,12 +29,14 @@
     <nav class="controls" aria-label="Studio settings">
       <div class="example">
         <label class="picker">
-          <span class="label">Example</span>
+          <span class="label">Sheet</span>
           <select id="examples"></select>
         </label>
         <button type="button" id="reset" class="quiet" hidden
           title="Your edits to each example are kept as a draft. Reset loads this one’s original; undo brings your edits back.">Reset</button>
+        <button type="button" id="remove-sheet" class="quiet" hidden title="Remove this sheet of yours from Studio">Remove sheet</button>
       </div>
+      <button type="button" id="gallery-open" class="quiet" aria-haspopup="dialog" title="Every example as a drawing, with a line on what it does">Gallery</button>
       <label class="switch" title="Type a word’s keys and get Shavian: t h → 𐑔"
         data-plain-title="Type a word’s keys and get Shavian: t h → 𐑔">
         <input type="checkbox" id="translit" checked>
@@ -53,6 +55,26 @@
       </button>
     </nav>
   </header>
+
+  <dialog id="gallery" class="gallery" aria-labelledby="gallery-title">
+    <div class="gallery-head">
+      <h2 id="gallery-title">Gallery</h2>
+      <span id="gallery-note" class="meta" role="status"></span>
+      <span class="spacer"></span>
+      <button type="button" id="gallery-close" class="quiet">Close</button>
+    </div>
+    <ul id="gallery-cards" class="cards"></ul>
+  </dialog>
+
+  <dialog id="remove-dialog" class="confirm" aria-labelledby="remove-question">
+    <form method="dialog">
+      <p id="remove-question"></p>
+      <div class="confirm-actions">
+        <button type="submit" value="keep" class="quiet" autofocus>Keep</button>
+        <button type="submit" value="remove" class="primary">Remove sheet</button>
+      </div>
+    </form>
+  </dialog>
 
   <aside id="tour" class="tour" hidden aria-label="Guided tour">
     <span class="tour-count meta"></span>

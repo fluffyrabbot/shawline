@@ -62,6 +62,16 @@ export class Doc {
         return ret;
     }
     /**
+     * Each definition's name in sheet order, without its namer dot
+     * (`Doc::definition_names`): an array of strings, empty when the text
+     * can't be read as a sheet.
+     * @returns {Array<any>}
+     */
+    definition_names() {
+        const ret = wasm.doc_definition_names(this.__wbg_ptr);
+        return ret;
+    }
+    /**
      * What the word covering the cell is, in the words editor hover uses
      * (`shawline_edit::describe`): `{ row, col, width, text }`, where
      * `text` is Markdown, or `undefined` when there is nothing to say.

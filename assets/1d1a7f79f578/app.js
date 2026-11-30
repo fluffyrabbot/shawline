@@ -6,12 +6,13 @@ import init, {
   Transliterator, annotate, reading, keys as keysOf, panic_message, port_names,
 } from "./pkg/shawline_wasm.js";
 import { Tour, TOUR_EXAMPLE } from "./tour.js";
-import { Store, TOUR_SLOT } from "./drafts.js";
+import { Store, TOUR_SLOT, isYours, sheetLabel } from "./drafts.js";
+import { Gallery } from "./gallery.js";
 import { Docs } from "./docs.js";
 import { Flight } from "./flight.js";
 import { Layer } from "./layer.js";
 import {
-  Studio, KEYS, SCRUB_PX, readView, anchorOf, sameTarget, keyOf, same, sourceAt, sinkAt, wireAt, boxAt,
+  Studio, KEYS, SCRUB_PX, readView, badgeCell, anchorOf, sameTarget, keyOf, same, sourceAt, sinkAt, wireAt, boxAt,
   portSpot, switchLike, portCounts, BoxTool, Marquee, RepairGhost, partAt, partsIn,
 } from "./studio.js";
 import { Choices, offer, placing } from "./palette.js";
@@ -41,6 +42,7 @@ const runState = $("run-state");
 const drawingHead = runState.parentElement;
 const runFoot = $("run-foot");
 const resetButton = $("reset");
+const removeSheetButton = $("remove-sheet");
 const tour = new Tour($("tour"), () => showOverlays(), (text) => layer.message(text));
 const RUN_LIMIT_MS = 10_000;
 /** Wide enough for the panes side by side, each scrolling inside itself and
@@ -299,6 +301,10 @@ function refresh() {
   showProblems();
   showDrawing();
   scheduleTrace();
+  if (isYours(slot)) {
+    const option = optionOf(slot);
+    if (option) option.textContent = sheetLabel(doc().definition_names(), reading);
+  }
   if (marked) store.unmarkDrawing();
 }
 
@@ -896,7 +902,7 @@ function showOverlays() {
   const svg = drawing.querySelector("svg");
   // A detached branch is being dragged over a sheet that isn't the text yet.
   if (!svg || drag?.view || !unit) return;
-  svg.querySelectorAll(".overlay").forEach((n) => n.remove());
+  svg.querySelectorAll(".overlay:not(.badges)").forEach((n) => n.remove());
   if (!studio?.held) {
     const rings = tour.rings();
     const beacons = rings.map((r) => svgRect("overlay beacon", r));
@@ -2031,6 +2037,7 @@ const FIRST_CALL = "Each wire shows the value it carried during the first call o
 let traceTimer;
 /** The last trace: the text it traced, and its values. */
 let traced = { src: null, values: [] };
+let badges = null;
 /** Counts trace requests; a result for any but the latest is dropped. */
 let traceAsked = 0;
 
@@ -2141,36 +2148,27 @@ function carryValues(map) {
   };
 }
 
-/** The cell a wire's badge sits on: the middle of its longest straight row. */
-function anchor(cells) {
-  let best = null;
-  let run = [];
-  const flush = () => {
-    if (run.length && (!best || run.length > best.length)) best = run;
-    run = [];
-  };
-  for (const c of cells) {
-    const last = run[run.length - 1];
-    if (last && (last.row !== c.row || last.col + 1 !== c.col)) flush();
-    if (charAt(c) === "─") run.push(c);
-    else flush();
-  }
-  flush();
-  return best ? best[Math.floor((best.length - 1) / 2)] : cells[0];
-}
-
 function showBadges(svg) {
-  const { wires: list, src } = current();
+  const view = current();
+  if (values.checked && badges?.group.parentNode === svg && badges.trace === traced && badges.src === view.src) {
+    // Keep the badges above overlays redrawn for the selection.
+    svg.append(badges.group);
+    return;
+  }
+  badges?.group.remove();
+  badges = null;
   if (!values.checked || !traced.values.length) return;
+
   // Until this text's values arrive, the last ones show dimmed.
-  const group = svgEl("g", traced.src === src ? "overlay badges" : "overlay badges stale");
+  const group = svgEl("g", traced.src === view.src ? "overlay badges" : "overlay badges stale");
+  badges = { group, trace: traced, src: view.src };
   svg.append(group);
   for (const { wire, value } of traced.values) {
-    const w = list[wire];
+    const w = view.wires[wire];
     if (!w) continue;
     const badge = svgEl("g", "badge");
     const label = svgEl("text", "", {
-      ...pointOf(anchor(w.cells)),
+      ...pointOf(badgeCell(view, w.cells)),
       "text-anchor": "middle",
       "dominant-baseline": "central",
     });
@@ -2338,20 +2336,70 @@ function label(name) {
   return `${number ? `${number} · ` : ""}${rest.replace(/-ascii$/, " (ASCII)").replaceAll("-", " ")}`;
 }
 
-// The editor holds one slot at a time: an example's draft, or the tour's
-// (drafts.js). Every keystroke saves into it, and opening a slot replaces
-// the text as one undoable edit, so nothing typed is ever lost: it is in
-// its slot's draft, and an undo brings it back.
+// The editor holds one slot at a time: an example's draft, the tour's, or
+// a sheet of yours (drafts.js). Every keystroke saves into it, and opening a
+// slot replaces the text as one undoable edit, so nothing typed is ever
+// lost: it is in its slot's draft, and an undo brings it back. Removing a
+// sheet of yours is the one thing that can't be undone, so it asks first.
 
 let slot = null;
 const originals = new Map();
 /** Each slot opening, so an undo past one returns to the slot it left. */
 const opened = [];
 let opening = 0;
+/** The examples in the picker's order (examples/index.json), and whether they loaded. */
+let names = [];
+let listed = true;
+/** The picker's value for New sheet, which is no slot. */
+const NEW_SHEET = "new-sheet";
 
 const baseOf = (name) => (name === TOUR_SLOT ? TOUR_EXAMPLE : name);
-const optionLabel = (name, edited) =>
-  `${name === TOUR_SLOT ? `Tour · ${label(TOUR_EXAMPLE)}` : label(name)}${edited ? " · edited" : ""}`;
+const known = (name) => names.includes(name) || store.yours().includes(name);
+const optionOf = (name) => [...examples.options].find((o) => o.value === name);
+
+/** A slot as the picker and the gallery name it. */
+function slotLabel(name, edited = false) {
+  if (isYours(name)) return yoursLabel(name === slot ? editor.value : store.draft(name) ?? "");
+  return `${name === TOUR_SLOT ? `Tour · ${label(TOUR_EXAMPLE)}` : label(name)}${edited ? " · edited" : ""}`;
+}
+
+/** A sheet of yours named by its text (`sheetLabel`). */
+function yoursLabel(text) {
+  if (text === editor.value) return sheetLabel(doc().definition_names(), reading);
+  const read = new Doc(text);
+  try {
+    return sheetLabel(read.definition_names(), reading);
+  } finally {
+    read.free();
+  }
+}
+
+/**
+ * Fills the picker: the examples, then your sheets under Yours with New
+ * sheet last. The tour's slot is there too, hidden, to name it while open.
+ */
+function listSheets() {
+  const open = slot ?? store.get("example");
+  const examplesGroup = document.createElement("optgroup");
+  examplesGroup.label = "Examples";
+  examplesGroup.append(...names.map((name) => new Option(slotLabel(name, store.draft(name) !== null), name)));
+  if (!listed) {
+    // The picker still names what is open, and says why it holds nothing else.
+    const failed = new Option("Examples didn’t load", "");
+    failed.disabled = true;
+    examplesGroup.append(failed);
+    if (open && open !== TOUR_SLOT && !isYours(open)) {
+      examplesGroup.append(new Option(slotLabel(open, store.draft(open) !== null), open));
+    }
+  }
+  const yoursGroup = document.createElement("optgroup");
+  yoursGroup.label = "Yours";
+  yoursGroup.append(...store.yours().map((name) => new Option(slotLabel(name), name)), new Option("New sheet", NEW_SHEET));
+  const tourOption = new Option(slotLabel(TOUR_SLOT), TOUR_SLOT);
+  tourOption.hidden = true;
+  examples.replaceChildren(examplesGroup, yoursGroup, tourOption);
+  if (slot !== null) examples.value = slot;
+}
 
 async function fetchOk(url, as = "text") {
   const r = await fetch(url);
@@ -2375,14 +2423,20 @@ function saveDraft() {
   showEdited();
 }
 
-/** Shows whether the slot differs from its original, by the picker. */
+/**
+ * Shows whether the slot differs from its original, by the picker, and
+ * offers Reset for an edited example or Remove sheet for a sheet of yours.
+ * A sheet of yours is named by `refresh` instead, from the revision it reads.
+ */
 function showEdited() {
+  const yours = isYours(slot);
   const base = slot && baseOf(slot);
-  const edited = Boolean(slot) &&
+  const edited = Boolean(slot) && !yours &&
     (originals.has(base) ? editor.value !== originals.get(base) : store.draft(slot) !== null);
   resetButton.hidden = !edited;
-  const option = [...examples.options].find((o) => o.value === slot);
-  if (option) option.textContent = optionLabel(slot, edited);
+  removeSheetButton.hidden = !yours;
+  const option = !yours && optionOf(slot);
+  if (option) option.textContent = slotLabel(slot, edited);
 }
 
 /**
@@ -2406,12 +2460,15 @@ function enter(next) {
 
 /**
  * Opens a slot: its draft, or with `fresh` (or no draft) its example's
- * original. `initial` is the page's first text, which has nothing to undo
- * to. False when the text couldn't be loaded; then nothing changes.
+ * original. A sheet of yours has no original, and opens empty without a
+ * draft. `initial` sets the text with no undo step: the page's first text,
+ * or the one after a sheet is removed. False when the text couldn't be
+ * loaded; then nothing changes.
  */
 async function openSlot(next, { fresh = false, initial = false } = {}) {
   const gen = ++opening;
-  const original = await originalOf(baseOf(next)).catch(() => undefined);
+  const yours = isYours(next);
+  const original = yours ? "" : await originalOf(baseOf(next)).catch(() => undefined);
   if (gen !== opening) return false;
   const draft = fresh ? null : store.draft(next);
   const text = draft ?? original;
@@ -2437,7 +2494,7 @@ async function openSlot(next, { fresh = false, initial = false } = {}) {
     // Arrowing through the picker must keep working.
     if (back && back !== document.body) back.focus({ preventScroll: true, focusVisible: ring });
   }
-  if (draft !== null) note("Your draft is back. Reset loads the original.");
+  if (draft !== null && !yours) note("Your draft is back. Reset loads the original.");
   return true;
 }
 
@@ -2463,7 +2520,42 @@ editor.addEventListener("input", (e) => {
   changed();
 });
 
-examples.addEventListener("change", () => openSlot(examples.value));
+examples.addEventListener("change", () => (examples.value === NEW_SHEET ? newSheet() : openSlot(examples.value)));
+
+async function newSheet() {
+  const made = store.newSheet();
+  if (made === null) {
+    examples.value = slot ?? "";
+    note("Couldn’t make a sheet: browser storage is full or off.");
+    return;
+  }
+  listSheets();
+  if (await openSlot(made)) note("New sheet, listed under Yours.");
+}
+
+const removeDialog = $("remove-dialog");
+removeSheetButton.addEventListener("click", () => {
+  $("remove-question").textContent = `Remove ${slotLabel(slot)}? Its text can’t be brought back.`;
+  removeDialog.returnValue = "";
+  removeDialog.showModal();
+});
+removeDialog.addEventListener("close", async () => {
+  if (removeDialog.returnValue !== "remove" || !isYours(slot)) return;
+  const gone = slot;
+  const named = slotLabel(gone);
+  // Opened first, so nothing typed meanwhile saves into the removed sheet.
+  if (!(await openSlot(names[0] ?? TOUR_EXAMPLE, { initial: true }))) return;
+  if (!store.removeSheet(gone)) {
+    note("Couldn’t remove the sheet: browser storage refused.");
+    return;
+  }
+  for (let i = opened.length - 1; i >= 0; i--) {
+    if (opened[i].from.slot === gone || opened[i].to.slot === gone) opened.splice(i, 1);
+  }
+  listSheets();
+  examples.focus();
+  note(`Removed ${named}.`);
+});
 
 resetButton.addEventListener("click", async () => {
   if (!(await openSlot(slot, { fresh: true }))) return;
@@ -2477,6 +2569,13 @@ async function startTour(initial = false) {
 
 $("tour-start").addEventListener("click", () => startTour());
 
+/** The gallery (gallery.js), made once the wasm package has loaded. */
+let gallery;
+/** gallery.json's entries, fetched when the gallery first opens. */
+let galleryEntries = null;
+$("gallery-open").addEventListener("click", () => gallery?.show());
+$("gallery-close").addEventListener("click", () => $("gallery").close());
+
 async function main() {
   try {
     await init();
@@ -2489,6 +2588,7 @@ async function main() {
     $("note").textContent = "Didn’t load.";
     runButton.disabled = true;
     $("format").disabled = true;
+    $("gallery-open").disabled = true;
     console.error(e);
     return;
   }
@@ -2576,8 +2676,6 @@ async function main() {
   runState.addEventListener("focusout", () => setTimeout(placeRunState));
   runner.warm();
 
-  let names = [];
-  let listed = true;
   try {
     names = await fetchOk(asset("examples/index.json"), "json");
   } catch {
@@ -2586,28 +2684,38 @@ async function main() {
   store.migrate(names);
   const stopped = store.setAsideStopped();
   const last = store.get("example");
-  const options = names.map((name) => new Option(optionLabel(name, store.draft(name) !== null), name));
-  if (!listed) {
-    // The picker still names what is open, and says why it holds nothing else.
-    const failed = new Option("Examples didn’t load", "");
-    failed.disabled = true;
-    options.push(failed);
-    if (last && last !== TOUR_SLOT) options.push(new Option(optionLabel(last, store.draft(last) !== null), last));
-  }
-  // The tour's slot is in the picker only to name it while it's open.
-  const tourOption = new Option(optionLabel(TOUR_SLOT, false), TOUR_SLOT);
-  tourOption.hidden = true;
-  examples.replaceChildren(...options, tourOption);
+  listSheets();
   addEventListener("hashchange", () => {
     const name = location.hash.slice(1);
-    if (names.includes(name) && name !== slot) openSlot(name);
+    if (name !== slot && known(name)) openSlot(name);
+  });
+  gallery = new Gallery({
+    dialog: $("gallery"),
+    list: $("gallery-cards"),
+    status: $("gallery-note"),
+    entries: () => (galleryEntries ??= fetchOk(asset("gallery.json"), "json").catch((e) => {
+      galleryEntries = null;
+      throw e;
+    })),
+    text: originalOf,
+    draw: (text) => {
+      const read = new Doc(text);
+      try {
+        return read.render(document.documentElement.dataset.theme === "dark", readings.checked);
+      } finally {
+        read.free();
+      }
+    },
+    label: (name) => slotLabel(name, store.draft(name) !== null),
+    open: (name) => openSlot(name),
   });
 
-  // A link opens its example, with the draft if there is one; otherwise
-  // the slot open last time. A first visit starts the tour.
-  const linked = names.find((n) => `#${n}` === location.hash);
-  if (linked) await openSlot(linked, { initial: true });
-  else if (last === TOUR_SLOT || names.includes(last) || (last && store.draft(last) !== null)) {
+  // An address opens its example, with the draft if there is one, or its
+  // sheet of yours; otherwise the slot open last time. A first visit
+  // starts the tour.
+  const linked = location.hash.slice(1);
+  if (known(linked)) await openSlot(linked, { initial: true });
+  else if (last === TOUR_SLOT || known(last) || (last && store.draft(last) !== null)) {
     await openSlot(last, { initial: true });
   } else {
     await startTour(true);
@@ -2631,7 +2739,9 @@ function offerStopped(stopped) {
   const download = el("a", "", "download it");
   download.href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
   download.download = `${baseOf(stopped)}.shaw`;
-  say(`The page stopped while drawing your draft of ${label(baseOf(stopped))}, so the original is open. `);
+  say(isYours(stopped)
+    ? `The page stopped while drawing your sheet ${yoursLabel(text)}, so it opened empty. `
+    : `The page stopped while drawing your draft of ${label(baseOf(stopped))}, so the original is open. `);
   output.append(open, " or ", download, ".");
 }
 
