@@ -996,8 +996,17 @@ test("a wire's cells say which join it southward, through the strip", () => {
 // The drawing as an editor (studio.js) driven by its keys and gestures over
 // a fake page: each `write` is one undo step in the editor.
 
-const { Studio, readView } = await import("./studio.js");
+const { Studio, readView, badgeCell } = await import("./studio.js");
 const { Choices, offer, placing } = await import("./palette.js");
+
+test("badges sit on the middle-left cell of the first longest straight run", () => {
+  const view = readView(sheet("\uFEFF𐑯──┐ ──\r\n  ────\r\n"));
+  const first = [cell(0, 1), cell(0, 2), cell(0, 3), cell(0, 5), cell(0, 6)];
+  const second = [cell(1, 2), cell(1, 3), cell(1, 4), cell(1, 5)];
+  assert.deepEqual(badgeCell(view, first), cell(0, 1));
+  assert.deepEqual(badgeCell(view, [...first, ...second]), cell(1, 3));
+  assert.deepEqual(badgeCell(view, [cell(0, 3), cell(1, 6)]), cell(0, 3));
+});
 
 function studioOn(text) {
   const docs = new Map();

@@ -11,7 +11,7 @@ import { Docs } from "./docs.js";
 import { Flight } from "./flight.js";
 import { Layer } from "./layer.js";
 import {
-  Studio, KEYS, SCRUB_PX, readView, anchorOf, sameTarget, keyOf, same, sourceAt, sinkAt, wireAt, boxAt,
+  Studio, KEYS, SCRUB_PX, readView, badgeCell, anchorOf, sameTarget, keyOf, same, sourceAt, sinkAt, wireAt, boxAt,
   portSpot, switchLike, portCounts, BoxTool, Marquee, RepairGhost, partAt, partsIn,
 } from "./studio.js";
 import { Choices, offer, placing } from "./palette.js";
@@ -896,7 +896,7 @@ function showOverlays() {
   const svg = drawing.querySelector("svg");
   // A detached branch is being dragged over a sheet that isn't the text yet.
   if (!svg || drag?.view || !unit) return;
-  svg.querySelectorAll(".overlay").forEach((n) => n.remove());
+  svg.querySelectorAll(".overlay:not(.badges)").forEach((n) => n.remove());
   if (!studio?.held) {
     const rings = tour.rings();
     const beacons = rings.map((r) => svgRect("overlay beacon", r));
@@ -2031,6 +2031,7 @@ const FIRST_CALL = "Each wire shows the value it carried during the first call o
 let traceTimer;
 /** The last trace: the text it traced, and its values. */
 let traced = { src: null, values: [] };
+let badges = null;
 /** Counts trace requests; a result for any but the latest is dropped. */
 let traceAsked = 0;
 
@@ -2141,36 +2142,27 @@ function carryValues(map) {
   };
 }
 
-/** The cell a wire's badge sits on: the middle of its longest straight row. */
-function anchor(cells) {
-  let best = null;
-  let run = [];
-  const flush = () => {
-    if (run.length && (!best || run.length > best.length)) best = run;
-    run = [];
-  };
-  for (const c of cells) {
-    const last = run[run.length - 1];
-    if (last && (last.row !== c.row || last.col + 1 !== c.col)) flush();
-    if (charAt(c) === "─") run.push(c);
-    else flush();
-  }
-  flush();
-  return best ? best[Math.floor((best.length - 1) / 2)] : cells[0];
-}
-
 function showBadges(svg) {
-  const { wires: list, src } = current();
+  const view = current();
+  if (values.checked && badges?.group.parentNode === svg && badges.trace === traced && badges.src === view.src) {
+    // Keep the badges above overlays redrawn for the selection.
+    svg.append(badges.group);
+    return;
+  }
+  badges?.group.remove();
+  badges = null;
   if (!values.checked || !traced.values.length) return;
+
   // Until this text's values arrive, the last ones show dimmed.
-  const group = svgEl("g", traced.src === src ? "overlay badges" : "overlay badges stale");
+  const group = svgEl("g", traced.src === view.src ? "overlay badges" : "overlay badges stale");
+  badges = { group, trace: traced, src: view.src };
   svg.append(group);
   for (const { wire, value } of traced.values) {
-    const w = list[wire];
+    const w = view.wires[wire];
     if (!w) continue;
     const badge = svgEl("g", "badge");
     const label = svgEl("text", "", {
-      ...pointOf(anchor(w.cells)),
+      ...pointOf(badgeCell(view, w.cells)),
       "text-anchor": "middle",
       "dominant-baseline": "central",
     });
