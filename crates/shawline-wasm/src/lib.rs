@@ -92,6 +92,13 @@ impl Doc {
         diagnostics(self.0.diagnostics())
     }
 
+    /// Each definition's name in sheet order, without its namer dot
+    /// (`Doc::definition_names`): an array of strings, empty when the text
+    /// can't be read as a sheet.
+    pub fn definition_names(&self) -> Array {
+        self.0.definition_names().into_iter().map(JsValue::from).collect()
+    }
+
     /// The canonical form of the text (SPEC §11), or `undefined` when it
     /// has grid errors and can't be read as a sheet.
     pub fn formatted(&self) -> Option<String> {
