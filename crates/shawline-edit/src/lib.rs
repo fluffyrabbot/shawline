@@ -48,7 +48,7 @@ use std::fmt;
 
 use shawline_doc::Doc;
 use shawline_grid::{Code, Dir, Grid, Pos, Rect};
-use shawline_shape::Diagram;
+use shawline_shape::{BoxShape, Diagram};
 pub use shawline_shape::structure::Mapping;
 
 use router::{BUDGET, CELL, CLEARANCE, Cell, Start, Terrain};
@@ -1048,12 +1048,15 @@ impl BoxKind {
     }
 }
 
-/// The kind of the box whose top-left corner is `corner`, in the text as
-/// given. `None` when no box has its corner there.
-pub fn box_kind(doc: &Doc, corner: Pos) -> Option<BoxKind> {
-    let (grid, diagram) = (doc.grid().ok()?, doc.diagram()?);
-    let b = diagram.boxes.iter().position(|b| (b.rect.top, b.rect.left) == (corner.row, corner.col))?;
-    Some(model::Model::new(grid, diagram).kind(b))
+/// The editing kind of a recognized box, including on a half-built sheet.
+pub fn box_kind(shape: &BoxShape) -> BoxKind {
+    if shape.parent.is_none() {
+        BoxKind::Definition
+    } else if !shape.dividers.is_empty() || shape.ports.iter().any(|p| p.side == Dir::N) {
+        BoxKind::Switch
+    } else {
+        BoxKind::Node
+    }
 }
 
 /// The cells [`disconnect`] would clear for sink `to`, in the text as

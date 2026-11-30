@@ -153,14 +153,7 @@ impl<'a> Model<'a> {
     }
 
     pub(crate) fn kind(&self, b: usize) -> BoxKind {
-        let shape = &self.diagram.boxes[b];
-        if shape.parent.is_none() {
-            BoxKind::Definition
-        } else if !shape.dividers.is_empty() || shape.ports.iter().any(|p| p.side == Dir::N) {
-            BoxKind::Switch
-        } else {
-            BoxKind::Node
-        }
+        crate::box_kind(&self.diagram.boxes[b])
     }
 
     /// The arm of box `b` that row `row` lies in; 0 for a box without arms.

@@ -161,7 +161,8 @@ fn extracting_a_node_moves_it_below_the_sheet_and_calls_it() {
     assert_eq!(new.boxes[node].rect, Rect { top: 21, left: 8, bottom: 24, right: 12 });
     let word = doc.diagram().unwrap().texts.iter().position(|t| t.content == "𐑐").unwrap();
     assert_eq!(new.texts[edited.map.texts[word].unwrap()].pos, p(22, 10));
-    assert_eq!(box_kind(&edited.doc, p(4, 10)), Some(BoxKind::Node));
+    let call = new.boxes.iter().find(|b| (b.rect.top, b.rect.left) == (4, 10)).unwrap();
+    assert_eq!(box_kind(call), BoxKind::Node);
 }
 
 #[test]
@@ -356,4 +357,28 @@ fn a_stray_literal_is_wired_where_an_arrowhead_can_take_it() {
             (p(4, 20), "Y019", None, Followup::DrawWire(p(4, 20))),
         ]
     );
+}
+
+#[test]
+fn box_kinds_follow_recognized_features() {
+    use shawline_grid::Dir;
+    use shawline_shape::{Divider, Port, PortKind};
+
+    let doc = Doc::new(corpus("03-double"));
+    let diagram = doc.diagram().unwrap();
+    assert_eq!(box_kind(&diagram.boxes[0]), BoxKind::Definition);
+
+    let mut shape = diagram.boxes[1].clone();
+    assert_eq!(box_kind(&shape), BoxKind::Node);
+    shape.dividers.push(Divider { row: shape.rect.top + 1, gap: None });
+    assert_eq!(box_kind(&shape), BoxKind::Switch);
+
+    shape.dividers.clear();
+    shape.ports.push(Port {
+        pos: p(shape.rect.top, shape.rect.left + 1),
+        side: Dir::N,
+        kind: PortKind::Arrow,
+        dir: Dir::S,
+    });
+    assert_eq!(box_kind(&shape), BoxKind::Switch);
 }

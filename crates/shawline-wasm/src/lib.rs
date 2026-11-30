@@ -155,8 +155,7 @@ impl Doc {
             .iter()
             .enumerate()
             .map(|(i, b)| {
-                let corner = Pos::new(b.rect.top, b.rect.left);
-                let kind = shawline_edit::box_kind(&self.0, corner).unwrap_or(BoxKind::Node);
+                let kind = shawline_edit::box_kind(b);
                 let o = Object::new();
                 set(&o, "top", &(b.rect.top as u32).into());
                 set(&o, "left", &(b.rect.left as u32).into());
