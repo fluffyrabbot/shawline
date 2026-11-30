@@ -19,6 +19,8 @@ mod lint;
 mod spacing;
 mod verify;
 
+use std::cell::LazyCell;
+
 use shawline_grid::{Code, Diagnostic, Grid};
 use shawline_shape::Diagram;
 use shawline_shape::structure::Structure;
@@ -61,10 +63,14 @@ const MAX_PASSES: usize = 8;
 /// idempotent and recognizes to the same structure as the input; any edit
 /// that would change the structure is dropped.
 pub fn format(grid: &Grid, diagram: &Diagram) -> String {
-    let mut out = format_once(grid, diagram);
+    let source = Canvas::from_grid(grid).render();
+    let mut out = format_once(grid, diagram, &source);
+    if out == source {
+        return out;
+    }
     for _ in 1..MAX_PASSES {
         let (g, d) = reparse(&out);
-        let next = format_once(&g, &d);
+        let next = format_once(&g, &d, &out);
         if next == out {
             break;
         }
@@ -89,30 +95,40 @@ pub fn lint(grid: &Grid, diagram: &Diagram) -> Vec<Diagnostic> {
 }
 
 /// One pass of every phase, then trailing spaces and blank lines.
-fn format_once(grid: &Grid, diagram: &Diagram) -> String {
-    let base = Structure::of(grid, diagram);
-    let syntax = verify::syntax(grid, diagram);
+fn format_once(grid: &Grid, diagram: &Diagram, source: &str) -> String {
+    let baseline = LazyCell::new(|| (Structure::of(grid, diagram), verify::syntax(grid, diagram)));
+    let mut recognized = None;
     let mut canvas = Canvas::from_grid(grid);
     for phase in PHASES {
-        let (g, d) = canvas.recognize();
-        let edits = phase(&g, &d);
-        apply(&mut canvas, &edits, &base, &syntax);
+        let (g, d) = recognized.as_ref().map_or((grid, diagram), |(g, d)| (g, d));
+        let edits = phase(g, d);
+        if !edits.is_empty() {
+            let (base, syntax) = &*baseline;
+            recognized = Some(apply(&mut canvas, &edits, base, syntax));
+        }
     }
 
     let rows = layout::trimmed(&canvas);
-    let flat = canvas::render_rows(rows.clone());
-    let (_, d) = reparse(&flat);
+    let flat = canvas::render_rows(rows.iter().cloned());
+    let trimmed = canvas.rows().iter().any(|row| row.last().is_some_and(|ch| ch.is_whitespace()));
+    let trimmed_analysis = trimmed.then(|| reparse(&flat));
+    let d = trimmed_analysis.as_ref().or(recognized.as_ref()).map_or(diagram, |(_, d)| d);
+    let (drops, inserts): (Vec<_>, Vec<_>) =
+        layout::ops(&rows, d).into_iter().partition(|op| matches!(op, layout::Op::Drop(_)));
+    if !trimmed && drops.is_empty() && inserts.is_empty() {
+        return flat;
+    }
+
+    let (base, syntax) = &*baseline;
     let same = |out: &str| {
         let (g, d) = reparse(out);
-        verify::holds(&g, &d, &base, &syntax)
+        verify::holds(&g, &d, base, syntax)
     };
     // Each blank-line change stands alone, so an inserted blank that would
     // split a wire doesn't block the rest. Drops go first, as one batch
     // when they can: they never bring strokes together, since one blank
     // row always stays between two items.
     let ok = |ops: &[layout::Op]| same(&layout::render(&rows, ops));
-    let (drops, inserts): (Vec<_>, Vec<_>) =
-        layout::ops(&rows, &d).into_iter().partition(|op| matches!(op, layout::Op::Drop(_)));
     let kept = keep_safe(Vec::new(), &drops, ok);
     let kept = keep_safe(kept, &inserts, ok);
     let out = layout::render(&rows, &kept);
@@ -120,7 +136,7 @@ fn format_once(grid: &Grid, diagram: &Diagram) -> String {
         return out;
     }
     // Unreachable while every step is checked, but the input is always safe.
-    Canvas::from_grid(grid).render()
+    source.to_owned()
 }
 
 /// `kept` plus those of `items` that `ok` accepts on top of it: all of them
@@ -145,30 +161,27 @@ fn keep_safe<T: Copy>(mut kept: Vec<T>, items: &[T], ok: impl Fn(&[T]) -> bool) 
 /// Applies `edits`, keeping only those that leave the structure as `base`
 /// and the syntax codes as `syntax`. All at once is the common case; edit
 /// by edit is the fallback.
-fn apply(canvas: &mut Canvas, edits: &[Edit], base: &Structure, syntax: &[Code]) {
-    if edits.is_empty() {
-        return;
-    }
+fn apply(canvas: &mut Canvas, edits: &[Edit], base: &Structure, syntax: &[Code]) -> (Grid, Diagram) {
     let before = canvas.clone();
     for e in edits {
         canvas.write(e);
     }
-    if unchanged(canvas, base, syntax) {
-        return;
+    let (grid, diagram) = canvas.recognize();
+    if verify::holds(&grid, &diagram, base, syntax) {
+        return (grid, diagram);
     }
+
     *canvas = before;
     for e in edits {
         let undo: Edit = e.iter().map(|&(p, _)| (p, canvas.get(p))).collect();
         canvas.write(e);
-        if !unchanged(canvas, base, syntax) {
+        let (grid, diagram) = canvas.recognize();
+        if !verify::holds(&grid, &diagram, base, syntax) {
             canvas.write(&undo);
         }
     }
-}
-
-fn unchanged(canvas: &Canvas, base: &Structure, syntax: &[Code]) -> bool {
-    let (g, d) = canvas.recognize();
-    verify::holds(&g, &d, base, syntax)
+    // Undo writes can leave spaces at the end of a row that an edit extended.
+    canvas.recognize()
 }
 
 /// Moves each near box's slipped cells home, one box at a time, keeping a
