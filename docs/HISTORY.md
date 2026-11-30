@@ -1241,4 +1241,23 @@ Five read-only audits (interaction mechanics, product legibility, conceptual int
   - an empty status line that collapsed made the drawing jump when a status appeared, so its room stays reserved.
 - **To the backlog:**
   - At 1,024 × 768 with the tour open, the drawing pane is about 200 px tall. The header and the tour take 270 px, and the run state and inspector line under the drawing take 70 px.
-  - GitHub Pages lets browsers cache each file for 10 minutes, so a returning reader can run an old `app.js` for that long after a publish.
+  - GitHub Pages lets browsers cache each file for 10 minutes, so a returning reader can run an old `app.js` for that long after a publish. Fixed by versioned assets (Publishing hardened, below).
+
+### Publishing hardened (lead, after P12.0) ✅
+
+**Goal:** a publish can't leave a reader running one build's `app.js` beside another's wasm, and every publish proves the live Studio works.
+
+- **Versioned assets** (`8c2cab7`): `build.sh` builds Studio's files into `dist/assets/<hash>/`, where the hash is the first 12 hex digits of a SHA-256 over the files' own hashes, and writes `dist/index.html` from `playground/index.html` with `{{assets}}` replaced. `app.js` finds `worker.js` and `examples/` from `import.meta.url`, not from the page. Two builds of one tree gave the same hash.
+- **Publishing** (`4f0f106`): `scripts/publish-pages` copies the previous publish's `assets/<hash>/` into the new tree, so a page cached for up to 10 minutes still finds its files. After the push, it waits for Pages to serve a page naming the new hash, then runs `scripts/check-pages` on the live site.
+- **`scripts/check-pages <url-or-directory>`** (`4f0f106`): Node, with no dependencies. It drives headless Chrome over the DevTools protocol, and it serves a directory itself from 127.0.0.1. At 1,024 and at 320 px, each in a fresh browser context, it opens `#03-double` and checks five things: no uncaught exception, console error or failed request (the Run worker's included); a picker that lists the examples; a drawing; Shawline Mono loaded; and 42 in Output after Run.
+
+**Gate:**
+- **The playground's Node checks:** all 114 pass.
+- **In the browser pane, against the local build:** every request went to `assets/912201e4c371/`, Run showed 42 with no console errors, and at 320 px the page stays 320 px wide.
+- **`check-pages`:**
+  - passed against the flat build, the versioned build and the live site;
+  - failed 8 of 10 checks against a build with its wasm deleted, naming the missing file;
+  - failed against a worker that imports a missing module, naming that module.
+- **The published Studio** (`gh-pages` `c61f28a`, built from `4f0f106`) holds only `index.html`, `.nojekyll` and `assets/912201e4c371/`, and passed all 10 checks live. The wasm is served as `application/wasm` with `max-age=600`.
+
+**Not carried over:** the flat files of the last publish before this one. A page of that publish still cached in a browser could not find its files for up to 10 minutes.
