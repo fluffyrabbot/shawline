@@ -8,7 +8,7 @@ use shawline_glyph::{CELL_HEIGHT, CELL_WIDTH, GLOSS_HEIGHT, GLOSS_WIDTH, gloss_s
 use shawline_grid::repertoire::is_word_char;
 use shawline_grid::{Class, Dir, Grid, Pos, classify};
 use shawline_shape::Diagram;
-use shawline_syntax::ast::{Graph, NodeKind};
+use shawline_syntax::ast::{Graph, NodeKind, Sheet};
 use shawline_vm::bytecode::Prim;
 
 use crate::cells::{Fill, Ink, Stroke, ends};
@@ -32,8 +32,8 @@ const SLACK: f64 = 1e-10;
 
 /// Every Shavian word in row-major order, with where the strip under its row
 /// shows its gloss (see [`Gloss::span`]).
-pub(crate) fn glosses(grid: &Grid, diagram: &Diagram, blocked: &[Vec<bool>]) -> Vec<Gloss> {
-    let primitives = primitives(grid, diagram);
+pub(crate) fn glosses(grid: &Grid, sheet: &Sheet, blocked: &[Vec<bool>]) -> Vec<Gloss> {
+    let primitives = primitives(sheet);
     let mut out = Vec::new();
     for (row, columns) in blocked.iter().enumerate() {
         let mut strip = Strip { blocked: columns, shown: Vec::new() };
@@ -190,7 +190,7 @@ pub(crate) fn pieces(glosses: &[Gloss], pitch: f64) -> (Vec<Stroke>, Vec<Fill>) 
 }
 
 /// The primitive each primitive node's word names, by the word's cell.
-fn primitives(grid: &Grid, diagram: &Diagram) -> HashMap<Pos, Prim> {
+fn primitives(sheet: &Sheet) -> HashMap<Pos, Prim> {
     fn walk(graph: &Graph, out: &mut HashMap<Pos, Prim>) {
         for node in &graph.nodes {
             match &node.kind {
@@ -211,7 +211,6 @@ fn primitives(grid: &Grid, diagram: &Diagram) -> HashMap<Pos, Prim> {
             }
         }
     }
-    let (sheet, _) = shawline_syntax::parse(grid, diagram);
     let mut out = HashMap::new();
     for def in &sheet.definitions {
         walk(&def.body, &mut out);

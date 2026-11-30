@@ -14,12 +14,14 @@
 //! [`annotate`] while its Readings layer is on (PLAN P9), so turning the
 //! layer off, or peeking, needs no second reading and no second run.
 
+use std::cell::OnceCell;
+
 use js_sys::{Array, Object, Reflect};
 use shawline_doc::TRACE_STEPS;
 use shawline_doc::position::{self, Encoding};
 use shawline_edit::{Anchor, Axis, BoxKind, Edit, Followup, Insertion, NewSource, Refusal, RefusalKind};
 use shawline_grid::{Diagnostic, Dir, Pos, Rect};
-use shawline_render::{Options, SCALE, Theme};
+use shawline_render::{GlossLayout, SCALE, Theme};
 use shawline_shape::{Diagram, PortKind, Text, TextKind};
 use wasm_bindgen::prelude::*;
 
@@ -56,14 +58,25 @@ pub fn panic_message() -> Option<String> {
 /// read from it on first use and kept. It never changes; an edit returns a
 /// new one. Call `free()` on every one you drop.
 #[wasm_bindgen]
-pub struct Doc(shawline_doc::Doc);
+pub struct Doc(shawline_doc::Doc, OnceCell<GlossLayout>);
+
+impl Doc {
+    fn from_revision(revision: shawline_doc::Doc) -> Self {
+        Self(revision, OnceCell::new())
+    }
+
+    fn gloss_layout(&self) -> Option<&GlossLayout> {
+        let (grid, diagram, sheet) = self.0.analysis().ok()?;
+        Some(self.1.get_or_init(|| shawline_render::glosses(grid, diagram, sheet)))
+    }
+}
 
 #[wasm_bindgen]
 impl Doc {
     /// A revision holding `text`. Nothing is read until something asks.
     #[wasm_bindgen(constructor)]
     pub fn new(text: &str) -> Doc {
-        Doc(shawline_doc::Doc::new(text))
+        Doc::from_revision(shawline_doc::Doc::new(text))
     }
 
     /// The text, as the editor holds it.
@@ -91,7 +104,9 @@ impl Doc {
     /// sit [`row_pitch`]`(true)` apart; without it the drawing is plain.
     pub fn render(&self, dark: bool, gloss: bool) -> Option<String> {
         let theme = if dark { Theme::DARK } else { Theme::LIGHT };
-        Some(shawline_render::render_with(self.0.grid().ok()?, Options { theme, gloss }))
+        let (grid, diagram) = (self.0.grid().ok()?, self.0.diagram()?);
+        let layout = if gloss { Some(self.gloss_layout()?) } else { None };
+        Some(shawline_render::render_with(grid, diagram, theme, layout))
     }
 
     /// Every Shavian word on the sheet in row-major order, for hover: an
@@ -100,9 +115,9 @@ impl Doc {
     /// name (`null` for any other word), and `shown` whether the strip has
     /// room to show it. Empty when the text has grid errors.
     pub fn glosses(&self) -> Array {
-        let Ok(grid) = self.0.grid() else { return Array::new() };
-        shawline_render::glosses(grid)
-            .into_iter()
+        let Some(layout) = self.gloss_layout() else { return Array::new() };
+        layout.words()
+            .iter()
             .map(|g| {
                 let o = Object::new();
                 set(&o, "row", &(g.at.row as u32).into());
@@ -110,9 +125,9 @@ impl Doc {
                 set(&o, "span", &(g.word.chars().count() as u32).into());
                 set(&o, "shown", &g.shown().into());
                 set(&o, "gloss", &g.gloss.map_or(JsValue::NULL, JsValue::from));
-                set(&o, "reading", &g.reading.into());
-                set(&o, "keys", &g.keys.into());
-                set(&o, "word", &g.word.into());
+                set(&o, "reading", &JsValue::from(g.reading.as_str()));
+                set(&o, "keys", &JsValue::from(g.keys.as_str()));
+                set(&o, "word", &JsValue::from(g.word.as_str()));
                 JsValue::from(o)
             })
             .collect()
@@ -822,7 +837,7 @@ fn made(input: &shawline_doc::Doc, edited: shawline_edit::Edited) -> Object {
         _ => JsValue::NULL,
     };
     set(&o, "map", &map);
-    set(&o, "doc", &Doc(edited.doc).into());
+    set(&o, "doc", &Doc::from_revision(edited.doc).into());
     o
 }
 

@@ -47,10 +47,10 @@ impl Paper {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Poster {
     pub theme: Theme,
-    /// Draw the drawing with its gloss strips, as [`Options::gloss`]
+    /// Draw the drawing with its gloss strips, as [`render_with`]
     /// does. The title shows readings either way.
     ///
-    /// [`Options::gloss`]: crate::Options::gloss
+    /// [`render_with`]: crate::render_with
     pub gloss: bool,
     pub paper: Paper,
     /// The definitions' names in sheet order, without their namer dots, as

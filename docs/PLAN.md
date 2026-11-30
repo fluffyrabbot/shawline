@@ -75,7 +75,7 @@ These signatures are fixed so Gate B can wire the pipeline without negotiation. 
 | `shawline-syntax` | `parse(&Grid, &Diagram) -> (Sheet, Vec<Diagnostic>)`, and `impl Display for Sheet` (the `.ast` dump: one fact per line) |
 | `shawline-ir` | `lower(&Sheet) -> (Option<Program>, Vec<Diagnostic>)`, `compile(&Program) -> Module` |
 | `shawline-fmt` | `format(&Grid, &Diagram) -> String`, `fix(&Grid, &Diagram) -> String` (P5: also moves slipped cells), `lint(&Grid, &Diagram) -> Vec<Diagnostic>` |
-| `shawline-render` | `render(&Grid, Theme) -> String` (SVG); P9: `render_with(&Grid, Options) -> String`, `glosses(&Grid) -> Vec<Gloss>`, `row_pitch(bool) -> f64` |
+| `shawline-render` | `render(&Grid, Theme) -> String` (SVG); P9: `render_with(&Grid, &Diagram, Theme, Option<&GlossLayout>) -> String`, `glosses(&Grid, &Diagram, &Sheet) -> GlossLayout`, `row_pitch(bool) -> f64` |
 | `shawline-font` | `build() -> Vec<u8>` (TTF) |
 
 ## Orchestration

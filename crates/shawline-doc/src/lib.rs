@@ -93,14 +93,26 @@ impl Doc {
 
     /// The recognized drawing. `None` when the text has grid errors.
     pub fn diagram(&self) -> Option<&Diagram> {
-        let grid = self.grid().ok()?;
-        Some(self.diagram.get_or_init(|| shawline_shape::recognize(grid)))
+        self.drawing().ok().map(|(_, diagram)| diagram)
+    }
+
+    fn drawing(&self) -> Result<(&Grid, &Diagram), &[Diagnostic]> {
+        let grid = self.grid()?;
+        Ok((grid, self.diagram.get_or_init(|| shawline_shape::recognize(grid))))
+    }
+
+    /// The grid, recognized drawing and syntax tree of this revision, or
+    /// the grid errors that prevent analysis. Shape and syntax errors still
+    /// leave a drawing and syntax tree.
+    pub fn analysis(&self) -> Result<(&Grid, &Diagram, &Sheet), &[Diagnostic]> {
+        let (grid, diagram) = self.drawing()?;
+        Ok((grid, diagram, &self.syntax(grid, diagram).0))
     }
 
     /// The syntax tree. `None` when the text has grid errors; a sheet with
     /// shape or syntax errors still has one.
     pub fn sheet(&self) -> Option<&Sheet> {
-        self.syntax().map(|(sheet, _)| sheet)
+        self.analysis().ok().map(|(_, _, sheet)| sheet)
     }
 
     /// Every definition's name in sheet order, without its namer dot: a
@@ -112,9 +124,8 @@ impl Doc {
             .unwrap_or_default()
     }
 
-    fn syntax(&self) -> Option<&(Sheet, Vec<Diagnostic>)> {
-        let (grid, diagram) = (self.grid().ok()?, self.diagram()?);
-        Some(self.syntax.get_or_init(|| shawline_syntax::parse(grid, diagram)))
+    fn syntax(&self, grid: &Grid, diagram: &Diagram) -> &(Sheet, Vec<Diagnostic>) {
+        self.syntax.get_or_init(|| shawline_syntax::parse(grid, diagram))
     }
 
     /// Every static diagnostic, lints included, sorted by position then
@@ -196,8 +207,8 @@ impl Doc {
     /// §14), so a broken drawing doesn't also produce phantom name or arity
     /// errors.
     fn checked(&self) -> Option<&Checked> {
-        let (grid, diagram) = (self.grid().ok()?, self.diagram()?);
-        let (sheet, syntax) = self.syntax()?;
+        let (grid, diagram) = self.drawing().ok()?;
+        let (sheet, syntax) = self.syntax(grid, diagram);
         Some(self.checked.get_or_init(|| {
             let mut diagnostics = diagram.diagnostics.clone();
             diagnostics.extend(syntax.iter().cloned());
@@ -236,6 +247,16 @@ mod tests {
 
     const DOUBLE: &str = include_str!("../../../corpus/03-double.shaw");
     const ASCII: &str = include_str!("../../../corpus/03-double-ascii.shaw");
+
+    #[test]
+    fn analysis_borrows_the_cached_stages() {
+        let doc = Doc::new(DOUBLE);
+        let (grid, diagram, sheet) = doc.analysis().unwrap();
+        assert!(std::ptr::eq(grid, doc.grid().unwrap()));
+        assert!(std::ptr::eq(diagram, doc.diagram().unwrap()));
+        assert!(std::ptr::eq(sheet, doc.sheet().unwrap()));
+        assert!(Doc::new("\t").analysis().is_err());
+    }
 
     #[test]
     fn a_clean_sheet_runs() {

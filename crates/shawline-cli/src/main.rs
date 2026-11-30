@@ -6,7 +6,7 @@ use std::{env, fs, io};
 
 use shawline_doc::Doc;
 use shawline_grid::Diagnostic;
-use shawline_render::{Options, Theme};
+use shawline_render::Theme;
 
 const HELP: &str = "Shawline, ·𐑖𐑷𐑤𐑲𐑯 (shawlien): a dataflow language you draw.
 
@@ -98,7 +98,17 @@ fn main() -> ExitCode {
         }
         "render" => {
             let theme = if flag("--dark") { Theme::DARK } else { Theme::LIGHT };
-            print!("{}", shawline_render::render_with(grid, Options { theme, gloss: !plain }));
+            let svg = if plain {
+                shawline_render::render(grid, theme)
+            } else {
+                let (grid, diagram, sheet) = match doc.analysis() {
+                    Ok(analysis) => analysis,
+                    Err(errors) => return report_all(errors),
+                };
+                let layout = shawline_render::glosses(grid, diagram, sheet);
+                shawline_render::render_with(grid, diagram, theme, Some(&layout))
+            };
+            print!("{svg}");
         }
         _ => {
             match command.as_str() {

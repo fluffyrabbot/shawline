@@ -104,9 +104,16 @@ pub const STAGES: &[Stage] = &[
     // primitive's short name, and whether the gloss strip shows it.
     Stage {
         name: "gloss",
-        run: |src| match Doc::new(src).grid() {
-            Ok(grid) => shawline_render::glosses(grid).iter().map(|g| format!("{g}\n")).collect(),
-            Err(errors) => lines(errors),
+        run: |src| {
+            let doc = Doc::new(src);
+            match doc.analysis() {
+                Ok((grid, diagram, sheet)) => shawline_render::glosses(grid, diagram, sheet)
+                    .words()
+                    .iter()
+                    .map(|g| format!("{g}\n"))
+                    .collect(),
+                Err(errors) => lines(errors),
+            }
         },
         fallback: None,
         selective: true,

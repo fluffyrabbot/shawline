@@ -109,8 +109,15 @@ fn source_rides_along_in_desc() {
     assert!(svg.contains("<desc>«𐑐» ─▶ 𐑑</desc>"));
 }
 
-fn glossed(g: &Grid) -> String {
-    render_with(g, Options { theme: Theme::LIGHT, gloss: true })
+fn layout(grid: &Grid, diagram: &Diagram) -> GlossLayout {
+    let (sheet, _) = shawline_syntax::parse(grid, diagram);
+    glosses(grid, diagram, &sheet)
+}
+
+fn glossed(grid: &Grid) -> String {
+    let diagram = shawline_shape::recognize(grid);
+    let layout = layout(grid, &diagram);
+    render_with(grid, &diagram, Theme::LIGHT, Some(&layout))
 }
 
 /// How much darker than the background each pixel row of the band `x`
@@ -130,8 +137,9 @@ fn ink_rows(p: &tiny_skia::Pixmap, zoom: f32, x: (f64, f64), y: (f64, f64)) -> V
 #[test]
 fn the_layer_off_is_the_plain_drawing() {
     let g = grid("╭─ ·𐑛𐑳𐑚 ─╮\n▶ 𐑯 ──┬──▶ 𐑬\n│     ╰─╮│\n╰───────▼╯\n");
+    let diagram = shawline_shape::recognize(&g);
     for theme in [Theme::LIGHT, Theme::DARK] {
-        assert_eq!(render_with(&g, Options { theme, gloss: false }), render(&g, theme));
+        assert_eq!(render_with(&g, &diagram, theme, None), render(&g, theme));
     }
     // The sheet has no comments, so only glosses use the comment ink.
     let comment = Theme::LIGHT.comment.to_string();
@@ -212,13 +220,15 @@ fn a_stroke_into_an_open_strip_ends_as_in_the_plain_drawing() {
 
 /// Where the strip shows each word's gloss.
 fn spans(src: &str) -> Vec<Option<(f64, f64)>> {
-    glosses(&grid(src)).iter().map(|g| g.span).collect()
+    let grid = grid(src);
+    layout(&grid, &shawline_shape::recognize(&grid)).words().iter().map(|g| g.span).collect()
 }
 
 #[test]
 fn a_gloss_is_centred_under_its_word() {
     let g = grid(include_str!("../../../corpus/03-double.shaw"));
-    let found = glosses(&g);
+    let layout = layout(&g, &shawline_shape::recognize(&g));
+    let found = layout.words();
     let add = found.iter().find(|g| g.at == Pos::new(5, 12)).unwrap();
     assert_eq!((add.text(), add.span), ("add", Some((11.75, 13.25))));
     // The title ·𐑛𐑳𐑚𐑩𐑤 fills columns 3 to 8, and its reading `dubəl`, one
@@ -231,7 +241,9 @@ fn a_gloss_is_centred_under_its_word() {
 fn a_gloss_needs_a_glyph_for_every_character() {
     // A word that mixes in a digit is an error, but it is still drawn, and
     // its reading keeps the digit, which has no gloss glyph.
-    let found = glosses(&grid("𐑯2\n𐑯\n"));
+    let grid = grid("𐑯2\n𐑯\n");
+    let layout = layout(&grid, &shawline_shape::recognize(&grid));
+    let found = layout.words();
     assert_eq!(found[0].text(), "n2");
     assert_eq!(found.iter().map(|g| g.span).collect::<Vec<_>>(), [None, Some((0.25, 0.75))]);
 }
@@ -269,9 +281,10 @@ fn glosses_keep_one_advance_apart() {
 fn shown_glosses_are_drawn_in_their_strip_and_dropped_ones_nowhere() {
     let g = grid(" 𐑺 𐑺𐑺 \n▶ 𐑯 ──\n");
     let pitch = row_pitch(true);
-    let found = glosses(&g);
+    let layout = layout(&g, &shawline_shape::recognize(&g));
+    let found = layout.words();
     assert!(found.iter().any(Gloss::shown) && !found.iter().all(Gloss::shown));
-    for gloss in &found {
+    for gloss in found {
         let (strokes, fills) = strip::pieces(std::slice::from_ref(gloss), pitch);
         let Some((left, right)) = gloss.span else {
             assert!(strokes.is_empty() && fills.is_empty());

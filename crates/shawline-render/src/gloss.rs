@@ -9,14 +9,17 @@ use std::fmt;
 
 use shawline_grid::Pos;
 
-use crate::Theme;
+/// The readings laid out for one drawing and its hover targets.
+pub struct GlossLayout {
+    pub(crate) blocked: Vec<Vec<bool>>,
+    pub(crate) words: Vec<Gloss>,
+}
 
-/// How to draw a sheet.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Options {
-    pub theme: Theme,
-    /// Open a strip under every row and show each word's gloss in it.
-    pub gloss: bool,
+impl GlossLayout {
+    /// Every Shavian word in row-major order, including dropped glosses.
+    pub fn words(&self) -> &[Gloss] {
+        &self.words
+    }
 }
 
 /// One Shavian word on the sheet, and what the strip under its row shows

@@ -77,10 +77,11 @@ fn shown_glosses_keep_clear_of_strokes_and_each_other() {
         }
         let doc = Doc::new(fs::read_to_string(&program).unwrap());
         let (grid, diagram) = (doc.grid().unwrap(), doc.diagram().unwrap());
-        let found = glosses(grid);
+        let layout = glosses(grid, diagram, doc.sheet().unwrap());
+        let found = layout.words();
         total += found.len();
         shown += found.iter().filter(|g| g.shown()).count();
-        failures.extend(faults(grid, diagram, &found).into_iter().map(|f| format!("{name} {f}")));
+        failures.extend(faults(grid, diagram, found).into_iter().map(|f| format!("{name} {f}")));
     }
     assert!(total > 0, "no words found");
     assert!(failures.is_empty(), "{} of {shown} shown glosses misplaced:\n{}", failures.len(), failures.join("\n"));

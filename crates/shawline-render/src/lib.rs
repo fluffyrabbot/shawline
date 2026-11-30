@@ -25,12 +25,14 @@ use std::fmt::{self, Write};
 use kurbo::{BezPath, PathEl, Point};
 use shawline_glyph::{CELL_HEIGHT, CELL_WIDTH, STROKE_WEIGHT};
 use shawline_grid::Grid;
+use shawline_shape::Diagram;
+use shawline_syntax::ast::Sheet;
 
 use cells::{Fill, Ink};
 use chain::Chain;
 
 pub use geometry::{Area, Geometry};
-pub use gloss::{Gloss, Options};
+pub use gloss::{Gloss, GlossLayout};
 pub use poster::{LEGIBLE_CELL_MM, MARGIN_MM, MAX_CELL_MM, Paper, Poster, cell_mm, poster};
 
 /// Output pixels per glyph unit: a cell is 15 × 30 px.
@@ -108,21 +110,18 @@ impl Default for Theme {
 /// [`MARGIN`] around it. The source text rides along in `<desc>`. Plain: no
 /// gloss layer.
 pub fn render(grid: &Grid, theme: Theme) -> String {
-    render_with(grid, Options { theme, gloss: false })
+    render_with(grid, &shawline_shape::recognize(grid), theme, None)
 }
 
-/// [`render`] with options. With `gloss`, a strip opens under every row, so
-/// rows sit [`row_pitch`] apart, and each shown [`Gloss`] is drawn in it.
-/// Without it, the output is exactly [`render`]'s.
-pub fn render_with(grid: &Grid, options: Options) -> String {
-    let theme = options.theme;
-    let pitch = row_pitch(options.gloss);
-    let diagram = shawline_shape::recognize(grid);
-    let (mut strokes, mut fills) = cells::pieces(grid, &diagram, pitch);
-    if options.gloss {
-        let blocked = strip::blocked(grid, &diagram);
-        strokes.extend(strip::bridges(&strokes, &blocked, pitch));
-        let (glyphs, dots) = strip::pieces(&strip::glosses(grid, &diagram, &blocked), pitch);
+/// Draws an SVG from a grid and its recognized diagram. With a gloss layout
+/// from the same revision, a strip opens under each row ([`row_pitch`]) and
+/// the shown glosses are drawn in it. Passing `None` gives [`render`]'s output.
+pub fn render_with(grid: &Grid, diagram: &Diagram, theme: Theme, layout: Option<&GlossLayout>) -> String {
+    let pitch = row_pitch(layout.is_some());
+    let (mut strokes, mut fills) = cells::pieces(grid, diagram, pitch);
+    if let Some(layout) = layout {
+        strokes.extend(strip::bridges(&strokes, &layout.blocked, pitch));
+        let (glyphs, dots) = strip::pieces(layout.words(), pitch);
         strokes.extend(glyphs);
         fills.extend(dots);
     }
@@ -172,11 +171,11 @@ pub fn render_with(grid: &Grid, options: Options) -> String {
     out
 }
 
-/// Every Shavian word on the sheet in row-major order, with its reading, a
-/// primitive's short name, and where the gloss strip shows it.
-pub fn glosses(grid: &Grid) -> Vec<Gloss> {
-    let diagram = shawline_shape::recognize(grid);
-    strip::glosses(grid, &diagram, &strip::blocked(grid, &diagram))
+/// Lays out the gloss strips from a grid, its diagram and its syntax tree.
+pub fn glosses(grid: &Grid, diagram: &Diagram, sheet: &Sheet) -> GlossLayout {
+    let blocked = strip::blocked(grid, diagram);
+    let words = strip::glosses(grid, sheet, &blocked);
+    GlossLayout { blocked, words }
 }
 
 /// The distance from one row's top to the next, in glyph units:
