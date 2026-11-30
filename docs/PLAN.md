@@ -139,17 +139,18 @@ Do not edit corpus expectations, add harness crates, or review other crates.
 Done = tests + clippy green for your crate, committed on your branch, ≤200-word report.
 ```
 
-## Where it stands (2026-11-24)
+## Where it stands (2026-11-30)
 
-P0 to P11 are finished, P10 included: it closed on the lead's gate record, and the user's by-hand pass moved to P12's gate. P12.0, the front door, is finished too: licenses, a README that draws its sheet, Studio fitted to the window and published at <https://fluffyrabbot.github.io/shawline/>. Every finished phase, with its decisions and gate record, is in [HISTORY.md](HISTORY.md); "Consolidation after P11" records how this plan's direction was chosen, and the last entry is P12.0.
+P0 to P11 are finished, P10 included: it closed on the lead's gate record, and the user's by-hand pass moved to P12's gate. P12.0, the front door, is finished too: licenses, a README that draws its sheet, Studio fitted to the window and published at <https://fluffyrabbot.github.io/shawline/>. Every finished phase, with its decisions and gate record, is in [HISTORY.md](HISTORY.md); "Consolidation after P11" records how this plan's direction was chosen, and the last entry is P12's wave 1.
 
 - **The language** works end to end: recognition, checking, the VM, the formatter, the SVG renderer, Shawline Mono, the language server and the VS Code extension, which also runs in untrusted folders. `𐑗` chop and `𐑡` join are the first mirror pair added since v1.
 - **Studio**'s edits rebuild every valid corpus program from an empty sheet (`studio_build`), and the whole language can be drawn by mouse, keyboard or finger. Studio makes room on request, places constants and switches, extracts definitions, and offers a repair for each of the 18 codes that has one.
-- **Checks on `2f8fc4f`:** 429 workspace tests pass, and the four in `tests/links.rs` fail until wave 1's codec lands, as expected. Clippy is clean on host and wasm, and the playground passes its 115 Node checks.
+- **Sharing, wave 1:** links encode and decode (`shawline-share`, and `shawline link` in the CLI), posters draw (`shawline poster`, two blessed in `corpus/`), and Studio has your sheets and the gallery. Wave 2 brings them into Studio: Share, opening links, and the Poster dialog.
+- **Checks on `e7b6498`:** 455 workspace tests pass, `tests/links.rs` included. Clippy is clean on host and wasm, and the playground passes its 120 Node checks.
 - **Repository:** `main`, level with `origin/main`, and `gh-pages`, which only `scripts/publish-pages` writes. No other branches or worktrees.
 
 ```
-P0–P11 ✅ ─► P12.0 Front door ✅ ─► P12 Sharing (contracts landed; wave 1 next) ─► P13 the toy layer
+P0–P11 ✅ ─► P12.0 Front door ✅ ─► P12 Sharing (wave 1 ✅; wave 2 next) ─► P13 the toy layer
 ```
 
 ## Next
@@ -173,7 +174,7 @@ P0–P11 ✅ ─► P12.0 Front door ✅ ─► P12 Sharing (contracts landed; w
 | Hosting | GitHub Pages at `https://fluffyrabbot.github.io/shawline/`, from a `gh-pages` branch that `scripts/publish-pages` writes from a local `playground/build.sh` and pushes. Studio's files sit under `assets/<content hash>/` and the page names them, so a cached page never mixes two builds; the previous publish's assets stay one more round for pages still cached. After the push the script waits for Pages to serve the new page and runs `scripts/check-pages` on it. No GitHub Actions. `gh-pages` holds only the published build and is never developed on (project CLAUDE.md) | Chosen by the user. Free and static, and a link lives as long as the repository does. |
 | Link format | `v1.` and then the base64url (no padding) of the raw DEFLATE of the sheet's UTF-8 bytes, byte-order mark included, at most 1 MiB decoded. SPEC §17 | Measured above: short enough to paste anywhere. Byte for byte, so the drawing arrives as the author placed it, errors included. The version lets a later format sit beside this one. The limit keeps a hostile link from inflating to gigabytes. |
 | One implementation | A new crate, `shawline-share`: `encode(&str) -> String` and `decode(&str) -> Result<String, LinkError>`, with `miniz_oxide` for DEFLATE and base64url written out. Studio reaches it through wasm, and the CLI through `shawline link <file>`, which prints the Pages URL with the fragment | One encoder for every surface, checked by one corpus stage. The browser's `CompressionStream` would be JavaScript only, and asynchronous. A reader who stays in the CLI or VS Code can share too. |
-| A link that can't be read | Opens nothing and overwrites nothing. The note names the cause and a next step: a newer version ("This link was made by a newer Studio (v2). Open it at fluffyrabbot.github.io/shawline."), a damaged payload ("This link is damaged: part of it is missing. Ask for the link again, or for the sheet's text."), or one too large | Every refusal names its rule and a next step (Decisions, Reader). |
+| A link that can't be read | Opens nothing and overwrites nothing. The note names the cause and a next step: a newer version ("This link was made in a newer format (v2) than this Shawline reads. Open it with the latest Shawline, or ask for the sheet’s text."), a damaged payload ("This link is damaged: part of it is missing or changed. Ask for the link again, or for the sheet’s text."), or one too large. The messages are `LinkError`'s, the same in Studio and the CLI, so they name no surface | Every refusal names its rule and a next step (Decisions, Reader). |
 | Your sheets | A new kind of slot beside the examples. **New sheet** in the picker opens an empty one. An opened link becomes a sheet of its own, named by a hash of its text, so the same link opened again reopens it, edits included. The picker lists them under **Yours**, each labelled by its first definition's name and reading (`·𐑛𐑳𐑚𐑩𐑤 dubəl`), or "Untitled sheet". **Remove sheet**, with a confirmation, takes Reset's place for them. Example slots don't change | Chosen by the user. Sharing your own drawing needs a place for it that isn't an edited example. |
 | The link and the address bar | **Share** copies the link and says how long it is. The address bar keeps naming the open slot (`#03-double`, `#yours-…`), so a reload returns to it. Once a `#v1.` link has opened, the address becomes its sheet's slot | Sharing is a deliberate act, and a reload keeps the draft model it has today. An address that tracked every edit would also mean a 1,000-character address bar while drawing. |
 | Clipboard refused | The link shows in a selected field, with "Copy it from here" | Clipboard access can be refused, and the link is still the thing being shared. |
@@ -195,12 +196,12 @@ P0–P11 ✅ ─► P12.0 Front door ✅ ─► P12 Sharing (contracts landed; w
 
 **Contracts landed** ✅ (2026-11-22). `shawline-share` and `poster.rs` hold signatures with `todo!()` bodies, and `Doc::definition_names` is written and tested. Every fixture was checked against a strict reference decoder written from SPEC §17. Until S lands, `tests/links.rs` is the one failing test in the workspace, as expected. S, R and W1 can start.
 
-**Wave 1: the pieces** (three agents at once):
+**Wave 1: the pieces** ✅ (three agents at once; the gate record is in HISTORY.md):
 - **S** owns `shawline-share`: the codec, its errors and their messages, and unit tests for damaged, truncated, oversized and unknown-version links. Oracle: `cargo test -p shawline-share` and `cargo test -p shawline-corpus --test links`.
 - **R** owns `shawline-render`: `poster`. Unit tests check page sizes, orientation, the cell cap, and that the title band, the drawing and the colophon don't overlap. `resvg` previews of the two corpus posters, light and dark, go into the report for the gate.
 - **W1** owns `shawline-wasm` and `playground/`: your sheets (New sheet, the Yours group, labels, Remove sheet, storage in `drafts.js`), the gallery from `gallery.json`, and `examples/` in `build.sh`. Node checks: every gallery entry opens, your sheets survive a reload, and removing one leaves the examples' drafts alone.
 
-**Wave 1 gate** (lead): merge; `shawline link` and `shawline poster [--dark] [--plain] [--paper a4|a3|letter]` in the CLI; the user looks at the two posters before `poster.svg` is blessed; Studio republished with `scripts/publish-pages`.
+**Wave 1 gate** ✅ (lead): merge; `shawline link` and `shawline poster [--dark] [--plain] [--paper a4|a3|letter]` in the CLI; the user looks at the two posters before `poster.svg` is blessed; Studio republished with `scripts/publish-pages`.
 
 **Wave 2: Studio shares** (one agent):
 - **W2** owns `shawline-wasm` and `playground/`: wasm exports for `encode`, `decode`, `poster` and `definition_names`; Share and its clipboard fallback; opening a `#v1.` link into your sheets, with the three refusals; the Poster dialog (paper, the too-small warning, Download SVG and Print). Node checks: every `corpus/links/` fixture opens as a sheet of yours, and the same link twice gives one sheet.

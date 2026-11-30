@@ -1323,3 +1323,43 @@ The other findings, which are rendering's re-parse, `box_kind`, the formatter's 
   - On `14-nil-box`, selecting the boxed `𐑯𐑦𐑤` showed "empty list · 0→1" at 1,024 px with Readings on, and at 320 px with them off. The page stayed 320 px wide.
   - The badge layer was the same element through several selection changes.
 - **The published Studio** (`gh-pages` `8bd22af`, built from `2f8fc4f`, `assets/9a2218df0e63/` beside `assets/50cc0f92f328/`) passed all 10 `check-pages` checks live.
+
+### P12 wave 1: the pieces ✅
+
+**How:** three agents at once, each in its own worktree with its own crates: S (`shawline-share`), R (`shawline-render`) and W1 (`shawline-wasm` and `playground/`). The lead landed them on `main` by rebase, added the CLI commands, and blessed the posters after the user looked at them.
+
+- **S, the link codec** (`b90791c`):
+  - `encode` and `decode` are written: raw DEFLATE through `miniz_oxide`, and a strict base64url written out by hand. Inflating stops one byte past `MAX_TEXT`, so an oversized link costs at most 1 MiB.
+  - All 18 `corpus/links/` fixtures pass, and so does every corpus program and `examples/` sheet through `decode(encode(text))`.
+  - The messages name no surface, because the CLI and Studio show the same ones. PLAN's "newer Studio … Open it at fluffyrabbot.github.io/shawline" became "a newer format (v2) than this Shawline reads. Open it with the latest Shawline, or ask for the sheet's text."
+  - Leading zeros name the same version, so `v01.` reads as `v1.`. A version too large for `u32` is `UnknownVersion(u32::MAX)`. SPEC §17 leaves both open.
+- **R, posters** (`6061e1c`, `3189bd9`, `c6adf7b`):
+  - `poster` lays out the title band, the drawing and the colophon on the paper turned to give the larger cell. `cell_mm` reports that layout's cell, and a test checks it against the cell the poster draws.
+  - The poster shares the drawing code with `render_with`. Its tests cover page sizes, orientation, the 8 mm cap, and that the three parts don't overlap.
+  - `examples/posters.rs` writes light and dark previews with PNGs through `resvg`, for the gate.
+  - On A4 with readings, the cell is 7.785 mm for `01-hello` and 1.516 mm for `11-even-odd`. The second is under the 2 mm legibility line, so wave 2's Poster dialog will warn about it.
+- **The colophon** (`c6adf7b`): the user looked at the light and dark previews and chose "drawn in ·𐑖𐑷𐑤𐑲𐑯" with the name's reading beneath, because the reading hand has no capitals. The name is drawn as the title draws a definition's, at 2 mm cells. "drawn in" is drawn at twice the gloss size, so it shares the name's x-height and baseline.
+- **W1, your sheets and the gallery** (`d96e313`, `5d7beab`):
+  - **New sheet** in the picker makes `yours-new-<n>`. `n` counts up in storage and is never reused, so a removed sheet's id never names another. Wave 2's link sheets will be `yours-<hex hash>`, and "new" isn't hex, so the two can't collide.
+  - Yours lists them by first definition name and reading, or "Untitled sheet". **Remove sheet** asks first, then opens the first example.
+  - **Gallery** draws a card for every entry in `gallery.json`, in the current theme and Readings setting. `build.sh` copies `examples/*.shaw` and `gallery.json` into the assets.
+  - Node checks cover every gallery entry, a reload, and that removing a sheet leaves the examples' drafts alone.
+  - Where W1 departed from the brief:
+    - The picker's label is now "Sheet", since it lists more than examples.
+    - `examples/` sheets such as `gray-code` are in the picker too, after the corpus as in the gallery.
+    - A removal can't be undone, and the confirmation says so: the sheet has no original to fall back on.
+  - The wasm `Doc` gained `definition_names` (`d96e313`).
+- **The lead's gate work:**
+  - **CLI** (`05b9ecd`):
+    - `shawline link <file>` prints the Studio URL with the sheet's `v1` fragment, from the file's bytes as they are, errors included.
+    - `shawline poster [--dark] [--plain] [--paper a4|a3|letter]` prints the poster, titled with `Doc::definition_names`. `--paper` is the CLI's first flag that takes a value.
+  - **Posters blessed** (`4395fdb`): `corpus/01-hello.poster.svg` and `corpus/11-even-odd.poster.svg`. The CLI's poster for each is identical to its blessed file.
+  - **Header** (`e7b6498`): with a sheet of yours open at 1,024 px, Remove sheet pushed the theme button 18 px past the right edge. The controls row now wraps at every width.
+
+**Gate:**
+- **Workspace tests:** 455 pass, `tests/links.rs` included. Clippy is clean on host and on `wasm32-unknown-unknown`.
+- **The playground** passes all 120 Node checks. `check-pages` passed all 10 checks against the local build (`assets/1d1a7f79f578/`).
+- **In the browser pane:**
+  - At 1,024 px: the gallery opened and moved by keyboard; New sheet made a sheet that kept its label across a reload; Remove sheet's confirmation focused Keep, and confirming it removed the sheet and its draft and opened `01-hello` with "Removed Untitled sheet." No control went past the right edge.
+  - At 320 px: the page stayed 320 px wide with Remove sheet showing. The gallery's 21 cards and the confirmation fit the width, and removal worked the same way.
+- **The published Studio** (`gh-pages` `5f5f86d`, built from `e7b6498`, `assets/1d1a7f79f578/` beside `assets/9a2218df0e63/`) passed all 10 `check-pages` checks live.
