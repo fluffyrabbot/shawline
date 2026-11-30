@@ -715,6 +715,7 @@ dependencies = [
  "shawline-grid",
  "shawline-render",
  "shawline-shape",
+ "shawline-share",
  "shawline-vm",
  "shawline-word",
  "wasm-bindgen",

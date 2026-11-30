@@ -21,7 +21,8 @@ use shawline_doc::TRACE_STEPS;
 use shawline_doc::position::{self, Encoding};
 use shawline_edit::{Anchor, Axis, BoxKind, Edit, Followup, Insertion, NewSource, Refusal, RefusalKind};
 use shawline_grid::{Diagnostic, Dir, Pos, Rect};
-use shawline_render::{GlossLayout, SCALE, Theme};
+use shawline_render::{GlossLayout, Paper, Poster, SCALE, Theme};
+use shawline_share::LinkError;
 use shawline_shape::{Diagram, PortKind, Text, TextKind};
 use wasm_bindgen::prelude::*;
 
@@ -114,6 +115,30 @@ impl Doc {
         let (grid, diagram) = (self.0.grid().ok()?, self.0.diagram()?);
         let layout = if gloss { Some(self.gloss_layout()?) } else { None };
         Some(shawline_render::render_with(grid, diagram, theme, layout))
+    }
+
+    /// The sheet as a poster on `paper` (`shawline_render::poster`): an
+    /// SVG whose width and height are in millimetres, titled with
+    /// [`Doc::definition_names`], in the light or dark theme, and with the
+    /// drawing's gloss strips when `gloss`. `paper` is `"a4"`, `"a3"` or
+    /// `"letter"`; any other throws. `undefined` when the text has grid
+    /// errors.
+    pub fn poster(&self, paper: &str, dark: bool, gloss: bool) -> Result<Option<String>, JsError> {
+        let theme = if dark { Theme::DARK } else { Theme::LIGHT };
+        let options = Poster { theme, paper: paper_of(paper)?, names: self.0.definition_names() };
+        let Ok((grid, diagram, _)) = self.0.analysis() else { return Ok(None) };
+        let layout = if gloss { self.gloss_layout() } else { None };
+        Ok(Some(shawline_render::poster(grid, diagram, layout, &options)))
+    }
+
+    /// The width in millimetres [`Doc::poster`] draws one cell at with the
+    /// same `paper` and `gloss` (`shawline_render::cell_mm`), for the
+    /// warning below [`legible_cell_mm`]. Throws on an unknown `paper`;
+    /// `undefined` when the text has grid errors.
+    pub fn poster_cell_mm(&self, paper: &str, gloss: bool) -> Result<Option<f64>, JsError> {
+        let options = Poster { paper: paper_of(paper)?, names: self.0.definition_names(), ..Poster::default() };
+        let Ok((grid, _, _)) = self.0.analysis() else { return Ok(None) };
+        Ok(Some(shawline_render::cell_mm(grid, gloss, &options)))
     }
 
     /// Every Shavian word on the sheet in row-major order, for hover: an
@@ -421,6 +446,72 @@ fn side(d: Dir) -> &'static str {
         Dir::S => "south",
         Dir::W => "west",
     }
+}
+
+/// The paper a poster names: `"a4"`, `"a3"` or `"letter"`.
+fn paper_of(name: &str) -> Result<Paper, JsError> {
+    match name {
+        "a4" => Ok(Paper::A4),
+        "a3" => Ok(Paper::A3),
+        "letter" => Ok(Paper::Letter),
+        other => Err(JsError::new(&format!("no paper {other:?}: a poster is on a4, a3 or letter"))),
+    }
+}
+
+/// Below this many millimetres per cell a poster's letters are hard to
+/// read (`shawline_render::LEGIBLE_CELL_MM`).
+#[wasm_bindgen]
+pub fn legible_cell_mm() -> f64 {
+    shawline_render::LEGIBLE_CELL_MM
+}
+
+/// The fragment of the link that carries `text` (SPEC §17,
+/// `shawline_share::encode`): `v1.` and the payload, without the `#`.
+/// Byte for byte, errors included.
+#[wasm_bindgen]
+pub fn encode(text: &str) -> String {
+    shawline_share::encode(text)
+}
+
+/// The most text a link may carry, in UTF-8 bytes
+/// (`shawline_share::MAX_TEXT`): Share refuses a longer sheet rather than
+/// make a link that can't be opened.
+#[wasm_bindgen]
+pub fn link_text_limit() -> u32 {
+    shawline_share::MAX_TEXT as u32
+}
+
+/// The text a link's fragment (without its `#`) carries
+/// (`shawline_share::decode`). Opened, `{ ok: true, text }`. Refused, `{
+/// ok: false, kind, message }`: `kind` is `"not-a-link"`,
+/// `"unknown-version"`, `"damaged"`, `"too-large"` or `"not-text"`, and
+/// `message` is the `LinkError`'s, for the reader. An `"unknown-version"`
+/// also has `version`, the number the fragment names.
+#[wasm_bindgen]
+pub fn decode(fragment: &str) -> Object {
+    let o = Object::new();
+    match shawline_share::decode(fragment) {
+        Ok(text) => {
+            set(&o, "ok", &true.into());
+            set(&o, "text", &text.into());
+        }
+        Err(error) => {
+            set(&o, "ok", &false.into());
+            let kind = match error {
+                LinkError::NotALink => "not-a-link",
+                LinkError::UnknownVersion(version) => {
+                    set(&o, "version", &version.into());
+                    "unknown-version"
+                }
+                LinkError::Damaged => "damaged",
+                LinkError::TooLarge => "too-large",
+                LinkError::NotText => "not-text",
+            };
+            set(&o, "kind", &kind.into());
+            set(&o, "message", &error.to_string().into());
+        }
+    }
+    o
 }
 
 /// Checks and runs `src`, for the runner worker. Returns `{ outputs, error,

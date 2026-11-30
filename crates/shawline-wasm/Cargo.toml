@@ -17,6 +17,8 @@ shawline-grid.workspace = true
 shawline-shape.workspace = true
 shawline-edit.workspace = true
 shawline-word.workspace = true
+# Links (SPEC §17): Share and opening a `#v1.` address.
+shawline-share.workspace = true
 # `show`, for value badges.
 shawline-vm.workspace = true
 # Pinned to the installed wasm-bindgen CLI, which must match exactly.
