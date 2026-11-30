@@ -1289,3 +1289,37 @@ The other findings, which are rendering's re-parse, `box_kind`, the formatter's 
 - **`check-pages`:** passed against the local build and against the live site (`gh-pages` `26584e7`, built from `dc08a7f`), which keeps `assets/912201e4c371/` beside the new `assets/50cc0f92f328/`.
 
 **Not checked:** a real phone; a screen reader reading the position buttons.
+
+### The audit's backlog, implemented by Codex (lead, after P12.0) ✅
+
+**How:** Codex `gpt-6.2-sol` at medium effort, briefed with the five backlog rows the Astra audit left (above). It made one commit per item on `main` and did not push; the lead reviewed each diff and reran the checks. No corpus expectation changed. Timings are warm medians of 60 runs on `gray-code` through the wasm Node package, before → after.
+
+- **Box kinds** (`d026150`): `box_kind(&BoxShape) -> BoxKind` classifies a box from its own shape. `Doc.boxes()` no longer rebuilds the editing model per box, and the binding's `unwrap_or(BoxKind::Node)` is gone. 3.38 → 0.28 ms.
+- **Formatter** (`4b2f8e2`):
+  - A phase with no edits reuses the last recognition.
+  - `format` returns at once when the first pass leaves the text as it was.
+  - Blank-line layout is verified only when it changes something.
+  - Measured 12.06 → 0.48 ms.
+- **Rendering from `Doc`'s analysis** (`1f98940`):
+  - `Doc::analysis()` returns the cached grid, diagram and syntax tree.
+  - The contracts are now `render_with(&Grid, &Diagram, Theme, Option<&GlossLayout>)` and `glosses(&Grid, &Diagram, &Sheet) -> GlossLayout`, and `Options` is gone. PLAN's contract table says so.
+  - The wasm `Doc` keeps one `GlossLayout` per revision for both the drawing and its hover targets.
+  - The glossed render plus hover targets went from 10.58 to 7.31 ms.
+- **Value badges** (`55937fc`):
+  - `readView` keeps each row's characters, and `badgeCell` reads them.
+  - The badge layer is kept while only the selection changes.
+  - A Node check covers `badgeCell`.
+  - Anchors went from 2.15 to 0.01 ms.
+- **Built-in names** (`2f8fc4f`):
+  - `shawline_vm::builtin::Builtin` (`Primitive(Prim)` or `EmptyList`) is the one classification used by the checker, the palette, hover, the editing model, the gloss strip and the language server's tokens.
+  - Hover on a boxed `𐑯𐑦𐑤` now says "empty list · 0→1" with readings on or off.
+  - The language server marks it as `nil`.
+
+**Gate:**
+- **Workspace tests:** 429 pass. The only failures are the four in `tests/links.rs`, which wait for the codec.
+- **Clippy** is clean on host and on `wasm32-unknown-unknown`.
+- **The playground** passes all 115 Node checks, and `check-pages` passed against the local build.
+- **In the browser pane:**
+  - On `14-nil-box`, selecting the boxed `𐑯𐑦𐑤` showed "empty list · 0→1" at 1,024 px with Readings on, and at 320 px with them off. The page stayed 320 px wide.
+  - The badge layer was the same element through several selection changes.
+- **The published Studio** (`gh-pages` `8bd22af`, built from `2f8fc4f`, `assets/9a2218df0e63/` beside `assets/50cc0f92f328/`) passed all 10 `check-pages` checks live.

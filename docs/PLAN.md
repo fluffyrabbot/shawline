@@ -145,7 +145,7 @@ P0 to P11 are finished, P10 included: it closed on the lead's gate record, and t
 
 - **The language** works end to end: recognition, checking, the VM, the formatter, the SVG renderer, Shawline Mono, the language server and the VS Code extension, which also runs in untrusted folders. `𐑗` chop and `𐑡` join are the first mirror pair added since v1.
 - **Studio**'s edits rebuild every valid corpus program from an empty sheet (`studio_build`), and the whole language can be drawn by mouse, keyboard or finger. Studio makes room on request, places constants and switches, extracts definitions, and offers a repair for each of the 18 codes that has one.
-- **Checks on `22c25e5`:** 424 workspace tests pass, and the four in `tests/links.rs` fail until wave 1's codec lands, as expected. Clippy is clean on host and wasm, and the playground passes its 114 Node checks.
+- **Checks on `2f8fc4f`:** 429 workspace tests pass, and the four in `tests/links.rs` fail until wave 1's codec lands, as expected. Clippy is clean on host and wasm, and the playground passes its 115 Node checks.
 - **Repository:** `main`, level with `origin/main`, and `gh-pages`, which only `scripts/publish-pages` writes. No other branches or worktrees.
 
 ```
@@ -243,11 +243,6 @@ Not scheduled. Each was found or set aside at a gate. HISTORY.md has the context
 | Words that drift from SPEC §16: the extension's `shawline.gloss` setting (§16 says readings), three names for the typing switch across Studio, the extension and its status item, "program" where §16 says sheet | Found by the polish audit (P12.0, HISTORY.md). Renaming a setting needs a migration for anyone who set it. |
 | Releases: one version across the workspace (`0.0.1`) and the extension (`0.1.0`), tags, a changelog drawn from HISTORY.md, the extension on the Marketplace and Open VSX with the language server bundled per platform | Found by the polish audit (P12.0, HISTORY.md). Studio is the front door, and a published extension needs per-platform server builds. |
 | Room for the drawing at 1,024 × 768 with the tour open: the header and the tour take 270 px, and the run state and inspector line under the drawing another 70 px, leaving the drawing about 200 px | Found at P12.0's gate. Larger windows have room. A one-row header or a tour folded into the drawing pane's head is a layout decision of its own. |
-| Rendering reuses `Doc`'s analysis: `render_with` and `glosses` take what `Doc` already recognized and parsed, and the drawing and its hover targets share one gloss layout | Found by the Astra audit (HISTORY.md, after P12.0). Today a revision is parsed three times to be shown: 7.8 ms to render `gray-code` and 1.4 ms more for its glosses. Changes lead-owned signatures. |
-| Box kinds as a pure query on the box: `Doc.boxes()` calls `box_kind` per box, and each call rebuilds the editing model for the whole sheet | Found by the Astra audit. 29 model builds, 5.6 ms, on `gray-code`. Changes a signature in `shawline-edit/src/lib.rs`; the binding's `unwrap_or(BoxKind::Node)` goes with it. |
-| The formatter carries the grid and diagram across phases that change nothing, and stops when a pass leaves the text as it was | Found by the Astra audit. An already canonical `gray-code` takes 11.4 ms to format, and the first drawing edit pays it. |
-| Value badges keep their cells per revision, so a selection change doesn't recompute every badge's anchor from the text | Found by the Astra audit. 2.25 ms on `gray-code` against 0.03 ms with the rows indexed, before layout. |
-| One classification of built-in names, `𐑯𐑦𐑤` included, shared by the checker, the palette, hover and the language server's tokens | Found by the Astra audit. On `14-nil-box` the palette says empty list while hover says only `nil`. |
 | More primitives | The remaining single letters are reserved, and each pair is assigned as a pair (SPEC §9). |
 | An English → Shavian dictionary | An optional extra beside the keys (Decisions). |
 
