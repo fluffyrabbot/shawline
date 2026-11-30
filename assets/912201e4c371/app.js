@@ -21,6 +21,9 @@ import {
   EDGE_PX,
 } from "./view.js";
 
+// The page and its files are published apart (scripts/publish-pages), so a file
+// built beside this module is found from the module, not from the page.
+const asset = (path) => new URL(path, import.meta.url);
 const $ = (id) => document.getElementById(id);
 const editor = $("editor");
 const marks = $("marks");
@@ -1995,7 +1998,7 @@ let traceAsked = 0;
 // One trace at a time. A result for a text since edited is dropped: the
 // newer text's trace is waiting, or is about to be asked for.
 const tracer = new Flight({
-  spawn: () => new Worker("worker.js", { type: "module" }),
+  spawn: () => new Worker(asset("worker.js"), { type: "module" }),
   limit: TRACE_LIMIT_MS,
   current: () => traceAsked,
   settle: (job, outcome) => {
@@ -2163,7 +2166,7 @@ document.addEventListener("selectionchange", () => {
 // is dimmed and says so, and its error no longer links into the text.
 
 const runner = new Flight({
-  spawn: () => new Worker("worker.js", { type: "module" }),
+  spawn: () => new Worker(asset("worker.js"), { type: "module" }),
   limit: RUN_LIMIT_MS,
   settle: finish,
 });
@@ -2318,7 +2321,7 @@ async function fetchOk(url, as = "text") {
 }
 
 async function originalOf(name) {
-  if (!originals.has(name)) originals.set(name, await fetchOk(`examples/${name}.shaw`));
+  if (!originals.has(name)) originals.set(name, await fetchOk(asset(`examples/${name}.shaw`)));
   return originals.get(name);
 }
 
@@ -2521,7 +2524,7 @@ async function main() {
   let names = [];
   let listed = true;
   try {
-    names = await fetchOk("examples/index.json", "json");
+    names = await fetchOk(asset("examples/index.json"), "json");
   } catch {
     listed = false;
   }
