@@ -31,7 +31,8 @@ const STEPS = [
     done: (m, event) => event === "looked",
   },
   {
-    text: "Cut a wire. Click the wire that runs into the ▶ 𐑬 arrowhead at the right of ·𐑥𐑱𐑯, then press Delete.",
+    text: "Cut a wire. Click the wire that runs into the ▶ 𐑬 arrowhead at the right of ·𐑥𐑱𐑯, then press Delete " +
+      "or Remove under the drawing.",
     rings: (m) => (m.outWire ? runs(m.outWire.cells) : []),
     done: (m) => m.sink && !m.sink.wired,
   },
@@ -42,7 +43,7 @@ const STEPS = [
     done: (m) => m.sink?.wired,
   },
   {
-    text: "Take the node out. Click the 𐑛𐑳𐑚𐑩𐑤 box and press Delete; its wires go with it.",
+    text: "Take the node out. Click the 𐑛𐑳𐑚𐑩𐑤 box and press Delete or Remove; its wires go with it.",
     rings: (m) => (m.node ? [m.node] : []),
     done: (m) => m.box && !m.node,
   },

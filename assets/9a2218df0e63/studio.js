@@ -48,9 +48,8 @@ export const rectOf = (a, b) => ({
 });
 
 /**
- * What a revision offers the pointer and the keyboard, read once per text:
- * its boxes, sources, sinks, wires and texts, its wires by cell, and its
- * ports by cell.
+ * What a revision offers the pointer and the keyboard, read once per text.
+ * It indexes wires, ports and row characters by cell.
  */
 export function readView(doc) {
   const ends = doc.endpoints();
@@ -70,12 +69,30 @@ export function readView(doc) {
   const ports = new Map();
   for (const box of boxes) for (const port of box.ports) ports.set(keyOf(port), { box, port });
   const src = doc.text;
-  const lines = (src.startsWith(BOM) ? src.slice(1) : src).split("\n");
-  return { src, boxes, texts: doc.texts(), sources: ends.sources, sinks: ends.sinks, wires, byCell, downs, ports, lines };
+  const rows = (src.startsWith(BOM) ? src.slice(1) : src).split("\n").map((line) => [...line]);
+  return { src, boxes, texts: doc.texts(), sources: ends.sources, sinks: ends.sinks, wires, byCell, downs, ports, rows };
 }
 
 /** The character a cell holds, a space past its line's end. */
-export const charOf = (view, { row, col }) => [...(view.lines[row] ?? "")][col] ?? " ";
+export const charOf = (view, { row, col }) => view.rows[row]?.[col] ?? " ";
+
+/** The left middle cell of the first longest horizontal run, or the first wire cell. */
+export function badgeCell(view, cells) {
+  let best = null;
+  let run = [];
+  const flush = () => {
+    if (run.length && (!best || run.length > best.length)) best = run;
+    run = [];
+  };
+  for (const c of cells) {
+    const last = run[run.length - 1];
+    if (last && (last.row !== c.row || last.col + 1 !== c.col)) flush();
+    if (charOf(view, c) === "─") run.push(c);
+    else flush();
+  }
+  flush();
+  return best ? best[Math.floor((best.length - 1) / 2)] : cells[0];
+}
 
 /** The port at a cell, as `{ box, port }`, or undefined. */
 export const portAt = (view, at) => view.ports.get(keyOf(at));
@@ -1015,7 +1032,7 @@ export class Studio {
    * last, which the edit refuses with what to try.
    */
   dividerRow(box, arm, view = this.view()) {
-    const inside = (row) => [...(view.lines[row] ?? "")].slice(box.left + 1, box.right).some((c) => c !== " ");
+    const inside = (row) => (view.rows[row] ?? []).slice(box.left + 1, box.right).some((c) => c !== " ");
     const ported = (row) => box.ports.some((p) => p.row === row);
     let last = arm.top - 1;
     for (let row = arm.top; row <= arm.bottom; row++) if (inside(row)) last = row;

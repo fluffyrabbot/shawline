@@ -11,7 +11,7 @@ import { Docs } from "./docs.js";
 import { Flight } from "./flight.js";
 import { Layer } from "./layer.js";
 import {
-  Studio, KEYS, SCRUB_PX, readView, anchorOf, sameTarget, keyOf, same, sourceAt, sinkAt, wireAt, boxAt,
+  Studio, KEYS, SCRUB_PX, readView, badgeCell, anchorOf, sameTarget, keyOf, same, sourceAt, sinkAt, wireAt, boxAt,
   portSpot, switchLike, portCounts, BoxTool, Marquee, RepairGhost, partAt, partsIn,
 } from "./studio.js";
 import { Choices, offer, placing } from "./palette.js";
@@ -327,7 +327,16 @@ function showFailure(error) {
     // The package never loaded, so there was no panic to ask about.
   }
   const message = panic ?? String(error?.message ?? error);
-  statusLine.textContent = `Something went wrong inside Studio (${message}). Your text is saved; reload the page to continue.`;
+  // Only what is in storage survives the reload.
+  let kept = false;
+  try {
+    kept = slot !== null && editor.value === (store.draft(slot) ?? originals.get(baseOf(slot)));
+  } catch {
+    // The module stopped before declaring its slot, so nothing was saved.
+  }
+  const next = kept ? "Your text is saved; reload the page to continue."
+    : "Copy your text before you reload the page: it isn’t saved.";
+  statusLine.textContent = `Something went wrong inside Studio (${message}). ${next}`;
   statusLine.className = "drawing-status refused";
 }
 addEventListener("error", (e) => showFailure(e.error ?? e.message));
@@ -372,8 +381,15 @@ function showProblems() {
 function problem(d, i, repair) {
   const item = el("li", d.severity);
   item.dataset.i = i;
-  // One-based, like the CLI's diagnostic report.
-  item.append(el("span", "pos", `${d.row + 1}:${d.col + 1}`), el("span", "code", d.code), layer.say(el("span", "message"), d.message));
+  // One-based, like the CLI's diagnostic report. The position is the row's
+  // button, so the keyboard can jump too; its click is the row's.
+  const where = `${d.row + 1}:${d.col + 1}`;
+  const at = el("button", "pos", where);
+  at.type = "button";
+  at.setAttribute("aria-label", `Go to ${where}`);
+  at.addEventListener("focus", () => highlight(i, true));
+  at.addEventListener("blur", () => highlight(i, false));
+  item.append(at, el("span", "code", d.code), layer.say(el("span", "message"), d.message));
   if (repair) item.append(fixButton(repair, i));
   item.title = d.severity;
   item.addEventListener("click", () => jumpTo(d));
@@ -880,7 +896,7 @@ function showOverlays() {
   const svg = drawing.querySelector("svg");
   // A detached branch is being dragged over a sheet that isn't the text yet.
   if (!svg || drag?.view || !unit) return;
-  svg.querySelectorAll(".overlay").forEach((n) => n.remove());
+  svg.querySelectorAll(".overlay:not(.badges)").forEach((n) => n.remove());
   if (!studio?.held) {
     const rings = tour.rings();
     const beacons = rings.map((r) => svgRect("overlay beacon", r));
@@ -1667,8 +1683,19 @@ function showInspector() {
       stepper("Outputs", outputs, (n) => studio.setPorts(box, inputs, n)),
     );
   }
-  // Nodes, switches and constants can be taken out into a definition.
-  if (studio.parts.length) parts.push(studio.extraction ? extractField() : extractButton());
+  // Delete's work as a button, since a finger has no Delete key; and nodes,
+  // switches and constants can be taken out into a definition.
+  if (studio.extraction) parts.push(extractField());
+  else {
+    const actions = [];
+    if (studio.removal(target)) actions.push(removeButton());
+    if (studio.parts.length) actions.push(extractButton());
+    if (actions.length) {
+      const row = el("div", "actions");
+      row.append(...actions);
+      parts.push(row);
+    }
+  }
   // A rebuild mustn't drop focus from the field: after a keyboard gesture
   // the edit's redraw comes after its name field was opened and focused.
   const typing = inspector.contains(document.activeElement) && document.activeElement.matches(".field input")
@@ -1680,6 +1707,18 @@ function showInspector() {
     field.focus({ preventScroll: true });
     field.setSelectionRange(typing.selectionStart, typing.selectionEnd);
   }
+}
+
+/** Remove: Delete and Backspace do the same. */
+function removeButton() {
+  const button = el("button", "quiet remove", "Remove");
+  button.type = "button";
+  button.title = "Take the selection out of the drawing (Delete)";
+  button.addEventListener("click", () => {
+    studio.remove();
+    focusDrawing(false);
+  });
+  return button;
 }
 
 /** Make definition, before its name is asked for: `M` does the same. */
@@ -1992,6 +2031,7 @@ const FIRST_CALL = "Each wire shows the value it carried during the first call o
 let traceTimer;
 /** The last trace: the text it traced, and its values. */
 let traced = { src: null, values: [] };
+let badges = null;
 /** Counts trace requests; a result for any but the latest is dropped. */
 let traceAsked = 0;
 
@@ -2102,36 +2142,27 @@ function carryValues(map) {
   };
 }
 
-/** The cell a wire's badge sits on: the middle of its longest straight row. */
-function anchor(cells) {
-  let best = null;
-  let run = [];
-  const flush = () => {
-    if (run.length && (!best || run.length > best.length)) best = run;
-    run = [];
-  };
-  for (const c of cells) {
-    const last = run[run.length - 1];
-    if (last && (last.row !== c.row || last.col + 1 !== c.col)) flush();
-    if (charAt(c) === "─") run.push(c);
-    else flush();
-  }
-  flush();
-  return best ? best[Math.floor((best.length - 1) / 2)] : cells[0];
-}
-
 function showBadges(svg) {
-  const { wires: list, src } = current();
+  const view = current();
+  if (values.checked && badges?.group.parentNode === svg && badges.trace === traced && badges.src === view.src) {
+    // Keep the badges above overlays redrawn for the selection.
+    svg.append(badges.group);
+    return;
+  }
+  badges?.group.remove();
+  badges = null;
   if (!values.checked || !traced.values.length) return;
+
   // Until this text's values arrive, the last ones show dimmed.
-  const group = svgEl("g", traced.src === src ? "overlay badges" : "overlay badges stale");
+  const group = svgEl("g", traced.src === view.src ? "overlay badges" : "overlay badges stale");
+  badges = { group, trace: traced, src: view.src };
   svg.append(group);
   for (const { wire, value } of traced.values) {
-    const w = list[wire];
+    const w = view.wires[wire];
     if (!w) continue;
     const badge = svgEl("g", "badge");
     const label = svgEl("text", "", {
-      ...pointOf(anchor(w.cells)),
+      ...pointOf(badgeCell(view, w.cells)),
       "text-anchor": "middle",
       "dominant-baseline": "central",
     });
@@ -2346,9 +2377,17 @@ function showEdited() {
   if (option) option.textContent = optionLabel(slot, edited);
 }
 
-/** Makes `next` the slot the editor saves into, without touching the text. */
+/**
+ * Makes `next` the slot the editor saves into, without touching the text.
+ * The editor is read-only until the first slot, since text typed with no
+ * slot to save into would be lost when the first sheet arrives.
+ */
 function enter(next) {
   if (next !== TOUR_SLOT) tour.stop();
+  if (slot === null) {
+    editor.readOnly = false;
+    $("note").textContent = "";
+  }
   slot = next;
   store.set("example", next);
   examples.value = next;
@@ -2434,8 +2473,16 @@ async function main() {
   try {
     await init();
   } catch (e) {
-    drawing.replaceChildren(el("p", "hint", "Studio needs WebAssembly, which didn’t load."));
-    throw e;
+    // Nothing works without the package, so say so where a reader looks
+    // first, rather than leave the page looking ready.
+    const why = `Studio couldn’t load its WebAssembly (${e?.message ?? e}). Reload the page to try again.`;
+    drawing.replaceChildren(el("p", "hint", why));
+    output.replaceChildren(el("span", "failure", why));
+    $("note").textContent = "Didn’t load.";
+    runButton.disabled = true;
+    $("format").disabled = true;
+    console.error(e);
+    return;
   }
   readings.checked = store.get("readings") !== "false";
   layer = new Layer({ on: readings.checked, annotate, changed: relayer });
