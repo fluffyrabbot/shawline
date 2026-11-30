@@ -4,10 +4,13 @@
 import init, {
   Doc, table, apply as applyEdit, cell_of_offset, offset_of_cell,
   Transliterator, annotate, reading, keys as keysOf, panic_message, port_names,
+  encode as encodeLink, decode as decodeLink, link_text_limit, legible_cell_mm,
 } from "./pkg/shawline_wasm.js";
 import { Tour, TOUR_EXAMPLE } from "./tour.js";
 import { Store, TOUR_SLOT, isYours, sheetLabel } from "./drafts.js";
 import { Gallery } from "./gallery.js";
+import { admitLink, linkTo, copiedNote, tooLongToShare, openedNote } from "./links.js";
+import { PosterDialog, PAPERS } from "./poster.js";
 import { Docs } from "./docs.js";
 import { Flight } from "./flight.js";
 import { Layer } from "./layer.js";
@@ -2306,10 +2309,18 @@ editor.addEventListener("keydown", (e) => {
 // Format, theme, examples.
 
 let noteTimer;
+/** Characters past which a note takes a row of its own. */
+const LONG_NOTE = 60;
 function note(text) {
-  $("note").textContent = text;
+  const shown = $("note");
+  shown.textContent = text;
+  shown.classList.toggle("long", text.length > LONG_NOTE);
   clearTimeout(noteTimer);
-  noteTimer = setTimeout(() => ($("note").textContent = ""), 2500);
+  // Long enough to read: a refusal says its cause and a next step.
+  noteTimer = setTimeout(() => {
+    shown.textContent = "";
+    shown.classList.remove("long");
+  }, Math.max(2500, text.length * 60));
 }
 
 $("format").addEventListener("click", () => {
@@ -2453,9 +2464,14 @@ function enter(next) {
   slot = next;
   store.set("example", next);
   examples.value = next;
-  // The tour has no link of its own: a reload returns to it by `example`.
-  history.replaceState(null, "", next === TOUR_SLOT ? location.pathname + location.search : `#${next}`);
+  nameSlot();
   showEdited();
+}
+
+/** Puts the open slot's name in the address, so a reload returns to it. */
+function nameSlot() {
+  // The tour has no address of its own: a reload returns to it by `example`.
+  history.replaceState(null, "", slot === TOUR_SLOT ? location.pathname + location.search : `#${slot}`);
 }
 
 /**
@@ -2563,6 +2579,54 @@ resetButton.addEventListener("click", async () => {
   note("Original loaded. Undo brings your edits back.");
 });
 
+// Links (links.js). Share copies one for the open sheet, whatever it is;
+// an address holding one opens its text as a sheet of yours. The address
+// bar names the open slot either way, so a reload reopens the sheet.
+
+$("share").addEventListener("click", async () => {
+  const text = editor.value;
+  const limit = link_text_limit();
+  if (new TextEncoder().encode(text).length > limit) return note(tooLongToShare(limit));
+  const link = linkTo(location, encodeLink(text));
+  try {
+    await navigator.clipboard.writeText(link);
+  } catch {
+    // Refused, or no clipboard here at all: the link is still what is shared.
+    $("share-why").textContent =
+      `The browser didn’t allow copying to the clipboard, so the link wasn’t copied. It is ${link.length.toLocaleString("en-US")} characters long.`;
+    const field = $("share-link");
+    field.value = link;
+    $("share-dialog").showModal();
+    field.focus();
+    field.select();
+    return;
+  }
+  note(copiedNote(link));
+});
+
+/**
+ * Opens the address `name` (without its `#`) if it holds a link: its
+ * sheet of yours, made the first time and reopened with its edits after.
+ * A link that can't be read opens nothing and says why; the open sheet
+ * stays, and so does its name in the address. False when `name` isn't a
+ * link but a slot's name.
+ */
+async function openLink(name) {
+  const link = await admitLink(store, name, decodeLink);
+  if (link === null) return false;
+  if (link.refused) {
+    // Before the first slot opens there is no name to put back.
+    if (slot !== null) nameSlot();
+    note(link.refused);
+    return true;
+  }
+  listSheets();
+  if (link.slot === slot) nameSlot();
+  else if (!(await openSlot(link.slot))) return true;
+  note(openedNote(link.added));
+  return true;
+}
+
 async function startTour(initial = false) {
   if (await openSlot(TOUR_SLOT, { fresh: true, initial })) tour.start(current());
 }
@@ -2576,6 +2640,11 @@ let galleryEntries = null;
 $("gallery-open").addEventListener("click", () => gallery?.show());
 $("gallery-close").addEventListener("click", () => $("gallery").close());
 
+/** The Poster dialog (poster.js), made once the wasm package has loaded. */
+let poster;
+$("poster-open").addEventListener("click", () => poster?.show());
+$("poster-close").addEventListener("click", () => $("poster").close());
+
 async function main() {
   try {
     await init();
@@ -2588,7 +2657,7 @@ async function main() {
     $("note").textContent = "Didn’t load.";
     runButton.disabled = true;
     $("format").disabled = true;
-    $("gallery-open").disabled = true;
+    for (const id of ["gallery-open", "share", "poster-open"]) $(id).disabled = true;
     console.error(e);
     return;
   }
@@ -2685,9 +2754,9 @@ async function main() {
   const stopped = store.setAsideStopped();
   const last = store.get("example");
   listSheets();
-  addEventListener("hashchange", () => {
+  addEventListener("hashchange", async () => {
     const name = location.hash.slice(1);
-    if (name !== slot && known(name)) openSlot(name);
+    if (!(await openLink(name)) && name !== slot && known(name)) openSlot(name);
   });
   gallery = new Gallery({
     dialog: $("gallery"),
@@ -2709,18 +2778,46 @@ async function main() {
     label: (name) => slotLabel(name, store.draft(name) !== null),
     open: (name) => openSlot(name),
   });
+  const papers = [...document.querySelectorAll('#poster input[name="paper"]')];
+  poster = new PosterDialog({
+    dialog: $("poster"),
+    papers,
+    preview: $("poster-preview"),
+    status: $("poster-note"),
+    download: $("poster-download"),
+    print: $("poster-print"),
+    make: (paper) => {
+      const dark = document.documentElement.dataset.theme === "dark";
+      const gloss = readings.checked;
+      const svg = doc().poster(paper, dark, gloss);
+      if (svg === undefined) return undefined;
+      return { svg, cell: doc().poster_cell_mm(paper, gloss), a3: doc().poster_cell_mm("a3", gloss) };
+    },
+    legible: legible_cell_mm(),
+    slot: () => slot,
+    chose: (paper) => store.set("paper", paper),
+  });
+  const paper = store.get("paper");
+  if (PAPERS.some(([id]) => id === paper)) poster.paper = paper;
 
-  // An address opens its example, with the draft if there is one, or its
-  // sheet of yours; otherwise the slot open last time. A first visit
-  // starts the tour.
+  // An address opens its link's sheet, its example, with the draft if there
+  // is one, or its sheet of yours; otherwise the slot open last time. A
+  // first visit starts the tour. A link that can't be read leaves the
+  // address to the slot that opens instead, and says why once it has.
   const linked = location.hash.slice(1);
-  if (known(linked)) await openSlot(linked, { initial: true });
+  const link = await admitLink(store, linked, decodeLink);
+  if (link?.slot) {
+    listSheets();
+    await openSlot(link.slot, { initial: true });
+  } else if (link === null && known(linked)) await openSlot(linked, { initial: true });
   else if (last === TOUR_SLOT || known(last) || (last && store.draft(last) !== null)) {
     await openSlot(last, { initial: true });
   } else {
     await startTour(true);
   }
   if (!listed) note("Couldn’t load the list of examples.");
+  if (link?.slot) note(openedNote(link.added));
+  if (link?.refused) note(link.refused);
   if (stopped !== null) offerStopped(stopped);
 }
 

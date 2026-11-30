@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { createRequire } from "node:module";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
@@ -61,6 +62,17 @@ function pendingE1(name, body) {
 function test(name, body) {
   try {
     body();
+    console.log(`ok    ${name}`);
+  } catch (e) {
+    failed++;
+    console.log(`FAIL  ${name}\n${e.message}`);
+  }
+}
+
+/** `test` for a body that awaits: hashing a link's text does. */
+async function testAsync(name, body) {
+  try {
+    await body();
     console.log(`ok    ${name}`);
   } catch (e) {
     failed++;
@@ -695,6 +707,189 @@ test("every gallery entry names a sheet in the build, and it opens", () => {
   for (const name of readdirSync(here("../examples")).filter((f) => f.endsWith(".shaw"))) {
     assert.equal(built(`examples/${name}`), readFileSync(here(`../examples/${name}`), "utf8"));
   }
+});
+
+// Links (links.js, SPEC §17): the fixtures in corpus/links/ were encoded
+// apart from shawline-share, and each opens as a sheet of yours or refuses
+// as its name says.
+
+const { admitLink, linkTo, copiedNote, openedNote, tooLongToShare, STORAGE_REFUSED } = await import("./links.js");
+const linkFiles = (dir) => readdirSync(here(`../corpus/${dir}`)).filter((f) => f.endsWith(".link")).sort();
+const fragmentOf = (path) => corpus(path).replace(/\n$/, "");
+const stemOf = (file) => file.slice(0, -".link".length);
+/** The sheet `corpus/links/<name>.link` carries: `corpus/<name>.shaw` or `examples/<name>.shaw`. */
+const linkedSheet = (name) =>
+  existsSync(here(`../corpus/${name}.shaw`)) ? corpus(`${name}.shaw`) : readFileSync(here(`../examples/${name}.shaw`), "utf8");
+const EDGE_TEXTS = { empty: "", "exactly-1-mib": "a".repeat(1 << 20), "bom-crlf": "\u{feff}·𐑛\r\n" };
+/** The slot a link's text names, worked out here apart from links.js. */
+const slotOfText = (text) => `yours-${createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex").slice(0, 16)}`;
+const contents = (storage) => JSON.stringify([...storage.map].sort());
+
+await testAsync("every corpus link and edge link opens as a sheet of yours, byte for byte", async () => {
+  const fixtures = [
+    ...linkFiles("links").map((f) => [`links/${f}`, linkedSheet(stemOf(f))]),
+    ...linkFiles("links/edge").map((f) => [`links/edge/${f}`, EDGE_TEXTS[stemOf(f)]]),
+  ];
+  assert.equal(fixtures.length, 7);
+  for (const [path, text] of fixtures) {
+    assert.notEqual(text, undefined, `${path} has no expected text`);
+    const store = new Store(memory());
+    const link = await admitLink(store, fragmentOf(path), shawline.decode);
+    assert.equal(link?.added, true, `${path}: ${link?.refused}`);
+    assert.equal(link.slot, slotOfText(text), path);
+    assert.ok(isYours(link.slot));
+    assert.deepEqual(store.yours(), [link.slot], path);
+    assert.ok(store.draft(link.slot) === text, `${path} opens as its text byte for byte`);
+  }
+});
+
+await testAsync("every refused link but not-a-link refuses with its variant and leaves storage unchanged", async () => {
+  const files = linkFiles("links/refused");
+  assert.equal(files.length, 11);
+  for (const file of files) {
+    const name = stemOf(file);
+    const storage = memory();
+    const store = new Store(storage);
+    store.saveDraft("03-double", "my double", "original");
+    store.saveDraft(store.newSheet(), "mine", undefined);
+    const before = contents(storage);
+    const fragment = fragmentOf(`links/refused/${file}`);
+    const link = await admitLink(store, fragment, shawline.decode);
+    assert.equal(contents(storage), before, `${name} changed storage`);
+    if (name === "not-a-link") {
+      assert.equal(link, null, "a fragment that isn't a link is a slot's name");
+      continue;
+    }
+    const kind = name.startsWith("damaged-") ? "damaged" : name.replace(/-(\d+|max)$/, "");
+    assert.equal(link?.kind, kind, name);
+    assert.equal(link.refused, shawline.decode(fragment).message, `${name} says LinkError's message`);
+    assert.match(link.refused, /^This link .+\. .+\.$/, `${name} names its cause and a next step`);
+  }
+  const newer = shawline.decode(fragmentOf("links/refused/unknown-version-2.link"));
+  assert.deepEqual([newer.version, newer.message.includes("(v2)")], [2, true]);
+  assert.equal(shawline.decode(fragmentOf("links/refused/unknown-version-max.link")).version, 2 ** 32 - 1);
+  assert.equal(shawline.decode("03-double").kind, "not-a-link");
+});
+
+await testAsync("the same link opened twice gives one sheet, and its edits survive the second opening", async () => {
+  const storage = memory();
+  const store = new Store(storage);
+  const fragment = fragmentOf("links/11-even-odd.link");
+  const first = await admitLink(store, fragment, shawline.decode);
+  assert.equal(first.added, true);
+  assert.equal(store.saveDraft(first.slot, "my edits", undefined), true);
+  const again = await admitLink(new Store(storage), fragment, shawline.decode);
+  assert.deepEqual([again.slot, again.added], [first.slot, false]);
+  assert.deepEqual(store.yours(), [first.slot]);
+  assert.equal(store.draft(first.slot), "my edits", "its text isn't overwritten");
+  const other = await admitLink(store, fragmentOf("links/01-hello.link"), shawline.decode);
+  assert.deepEqual(store.yours(), [first.slot, other.slot], "another link opens beside it");
+  assert.match(openedNote(true), /Yours/);
+  assert.match(openedNote(false), /your edits/);
+});
+
+await testAsync("a link's sheet can be removed, and its link then opens it afresh", async () => {
+  const storage = memory();
+  const store = new Store(storage);
+  const fragment = fragmentOf("links/09-length.link");
+  const made = store.newSheet();
+  const link = await admitLink(store, fragment, shawline.decode);
+  store.saveDraft(link.slot, "edited", undefined);
+  assert.equal(store.removeSheet(link.slot), true);
+  assert.deepEqual([store.yours(), store.draft(link.slot)], [[made], null]);
+  const again = await admitLink(store, fragment, shawline.decode);
+  assert.deepEqual([again.slot, again.added], [link.slot, true]);
+  assert.equal(store.draft(link.slot), corpus("09-length.shaw"));
+});
+
+await testAsync("storage refusing a link's text opens nothing and keeps nothing", async () => {
+  const fragment = fragmentOf("links/01-hello.link");
+  const full = memory({ full: true });
+  const refused = await admitLink(new Store(full), fragment, shawline.decode);
+  assert.deepEqual([refused.kind, refused.refused, full.map.size], ["storage", STORAGE_REFUSED, 0]);
+  // The text fits but the list doesn't: the text is taken back.
+  const listFull = memory();
+  const store = new Store({
+    ...listFull,
+    setItem: (k, v) => {
+      if (k === "shawline.yours") throw new DOMException("quota", "QuotaExceededError");
+      listFull.setItem(k, v);
+    },
+  });
+  assert.equal((await admitLink(store, fragment, shawline.decode)).kind, "storage");
+  assert.equal(listFull.map.size, 0);
+  assert.equal((await admitLink(new Store(null), fragment, shawline.decode)).kind, "storage");
+  assert.throws(() => new Store(memory()).addSheet("03-double", "text"), /isn't a sheet of yours/);
+});
+
+test("Share's link carries every sheet's text through a URL, and its note gives the length", () => {
+  const place = { origin: "https://fluffyrabbot.github.io", pathname: "/shawline/" };
+  const sheets = [
+    ...readdirSync(here("../corpus")).filter((f) => /^[0-7][0-9]-.*\.shaw$/.test(f) && !f.endsWith(".fmt.shaw")).map(corpus),
+    ...readdirSync(here("../examples")).filter((f) => f.endsWith(".shaw")).map((f) => readFileSync(here(`../examples/${f}`), "utf8")),
+  ];
+  assert.ok(sheets.length >= 20, `${sheets.length} sheets`);
+  for (const text of sheets) {
+    const link = linkTo(place, shawline.encode(text));
+    assert.ok(link.startsWith("https://fluffyrabbot.github.io/shawline/#v1."), link);
+    const read = shawline.decode(new URL(link).hash.slice(1));
+    assert.ok(read.ok && read.text === text, "the link survives a URL parse");
+  }
+  assert.equal(copiedNote("x".repeat(1048)), "Copied the link: 1,048 characters.");
+  assert.equal(shawline.link_text_limit(), 1 << 20);
+  assert.match(tooLongToShare(shawline.link_text_limit()), /over 1 MiB, the most a link may carry\. Share/);
+});
+
+// Posters (poster.js): the wasm export draws the blessed poster, and the
+// dialog's words and print page come from it.
+
+const { pageSize, printPage, smallLettersNote, posterFileName, NO_POSTER, PAPERS } = await import("./poster.js");
+
+test("Doc.poster draws the blessed posters: A4, light, with readings", () => {
+  for (const name of ["01-hello", "11-even-odd"]) {
+    assert.equal(sheet(corpus(`${name}.shaw`)).poster("a4", false, true), corpus(`${name}.poster.svg`), name);
+  }
+});
+
+test("a poster follows paper, theme and Readings, and a sheet with grid errors has none", () => {
+  const even = sheet(corpus("11-even-odd.shaw"));
+  const sizes = { a4: [210, 297], a3: [297, 420], letter: [215.9, 279.4] };
+  assert.deepEqual(PAPERS.map(([id]) => id), Object.keys(sizes));
+  for (const [paper, [short, long]] of Object.entries(sizes)) {
+    const svg = even.poster(paper, false, true);
+    const { width, height } = pageSize(svg);
+    assert.deepEqual([Math.min(width, height), Math.max(width, height)], [short, long], paper);
+    const page = printPage(svg);
+    assert.ok(page.includes(`@page { size: ${width}mm ${height}mm; margin: 0 }`), paper);
+    assert.ok(page.endsWith(svg), "the page holds the poster alone");
+  }
+  assert.notEqual(even.poster("a4", true, true), even.poster("a4", false, true), "dark differs");
+  assert.notEqual(even.poster("a4", false, false), even.poster("a4", false, true), "Readings off differs");
+  assert.throws(() => even.poster("a5", false, true), /a4, a3 or letter/);
+  assert.throws(() => even.poster_cell_mm("A4", true), /a4, a3 or letter/);
+  const broken = sheet("\t");
+  assert.equal(broken.poster("a4", false, true), undefined);
+  assert.equal(broken.poster_cell_mm("a4", true), undefined);
+  assert.match(NO_POSTER, /grid errors.*Fix the grid first/);
+  assert.equal(posterFileName("yours-new-1"), "yours-new-1.poster.svg");
+});
+
+test("below the legible cell the dialog warns and suggests A3 with its size, unless A3 is chosen", () => {
+  const legible = shawline.legible_cell_mm();
+  assert.equal(legible, 2);
+  const even = sheet(corpus("11-even-odd.shaw"));
+  const a4 = even.poster_cell_mm("a4", true);
+  const a3 = even.poster_cell_mm("a3", true);
+  assert.ok(a4 > 1.5 && a4 < 1.52, `${a4}`);
+  assert.ok(a3 > a4);
+  assert.equal(
+    smallLettersNote(a4, "a4", legible, a3),
+    `On A4 the letters will be about 1.5 mm wide, under 2 mm, and hard to read. On A3 they are about ${(Math.floor(a3 * 10) / 10).toFixed(1)} mm. It still prints.`,
+  );
+  assert.doesNotMatch(smallLettersNote(1.9, "a3", legible, 1.9), /On A3 they are/);
+  assert.match(smallLettersNote(1.99, "letter", legible, 2.5), /about 1\.9 mm wide/, "rounded down, never up to the line");
+  const hello = sheet(corpus("01-hello.shaw"));
+  assert.equal(smallLettersNote(hello.poster_cell_mm("a4", true), "a4", legible, hello.poster_cell_mm("a3", true)), "");
 });
 
 // The guided tour reads the sheet, not the clicks: drive 03-double through

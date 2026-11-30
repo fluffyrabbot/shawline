@@ -53,7 +53,7 @@ done
 (IFS=,; echo "[${names[*]}]") > "$staging/examples/index.json"
 cp "$here/gallery.json" "$staging/"
 
-cp "$here"/style.css "$here"/app.js "$here"/tour.js "$here"/drafts.js "$here"/docs.js "$here"/gallery.js \
+cp "$here"/style.css "$here"/app.js "$here"/tour.js "$here"/drafts.js "$here"/docs.js "$here"/gallery.js "$here"/links.js "$here"/poster.js \
   "$here"/flight.js "$here"/layer.js "$here"/worker.js "$here"/studio.js "$here"/palette.js "$here"/view.js "$staging/"
 
 hash="$(cd "$staging" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | cut -c1-12)"
