@@ -1667,8 +1667,19 @@ function showInspector() {
       stepper("Outputs", outputs, (n) => studio.setPorts(box, inputs, n)),
     );
   }
-  // Nodes, switches and constants can be taken out into a definition.
-  if (studio.parts.length) parts.push(studio.extraction ? extractField() : extractButton());
+  // Delete's work as a button, since a finger has no Delete key; and nodes,
+  // switches and constants can be taken out into a definition.
+  if (studio.extraction) parts.push(extractField());
+  else {
+    const actions = [];
+    if (studio.removal(target)) actions.push(removeButton());
+    if (studio.parts.length) actions.push(extractButton());
+    if (actions.length) {
+      const row = el("div", "actions");
+      row.append(...actions);
+      parts.push(row);
+    }
+  }
   // A rebuild mustn't drop focus from the field: after a keyboard gesture
   // the edit's redraw comes after its name field was opened and focused.
   const typing = inspector.contains(document.activeElement) && document.activeElement.matches(".field input")
@@ -1680,6 +1691,18 @@ function showInspector() {
     field.focus({ preventScroll: true });
     field.setSelectionRange(typing.selectionStart, typing.selectionEnd);
   }
+}
+
+/** Remove: Delete and Backspace do the same. */
+function removeButton() {
+  const button = el("button", "quiet remove", "Remove");
+  button.type = "button";
+  button.title = "Take the selection out of the drawing (Delete)";
+  button.addEventListener("click", () => {
+    studio.remove();
+    focusDrawing(false);
+  });
+  return button;
 }
 
 /** Make definition, before its name is asked for: `M` does the same. */

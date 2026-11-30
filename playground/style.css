@@ -364,6 +364,7 @@ button[aria-pressed="true"] { background: var(--wash); border-color: var(--wire)
 }
 #drawing .swept { fill: color-mix(in srgb, var(--wire) 20%, transparent); stroke: none; }
 .inspector .extract { display: flex; align-items: baseline; gap: 8px; }
+.inspector .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
 .inspector .extract .field { flex: 1; }
 #drawing .inline-text {
   position: absolute;
