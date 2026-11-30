@@ -1261,3 +1261,31 @@ Five read-only audits (interaction mechanics, product legibility, conceptual int
 - **The published Studio** (`gh-pages` `c61f28a`, built from `4f0f106`) holds only `index.html`, `.nojekyll` and `assets/912201e4c371/`, and passed all 10 checks live. The wasm is served as `application/wasm` with `max-age=600`.
 
 **Not carried over:** the flat files of the last publish before this one. A page of that publish still cached in a browser could not find its files for up to 10 minutes.
+
+### Astra audit and Studio fixes (lead, after P12.0) ✅
+
+**The audit** (2026-11-30, on `9fc8729`): Codex `gpt-6.2-astra` at high effort, read-only, on architecture, optimization and UX. Its timings are warm Node medians with the published wasm. It found the crate graph broadly as PLAN describes, and eight findings, four of them Studio's:
+- The tour asks for Delete twice, and a phone has no key for it.
+- Text typed before the first sheet loads is overwritten by it.
+- A diagnostic can't be reached with the keyboard.
+- When the wasm doesn't load, Studio says only that something went wrong, and that your text is saved, which isn't true. Found by `check-pages` with the wasm deleted.
+
+The other findings, which are rendering's re-parse, `box_kind`, the formatter's phases, value badges and `𐑯𐑦𐑤`'s descriptions, went to the backlog with their timings.
+
+**Fixed:**
+- **Remove** (`9d3bcf8`): the inspector offers Remove whenever Delete would remove the selection, beside Make definition…. The tour's wire and node steps name it.
+- **Startup** (`b88dc01`):
+  - The editor is read-only, and the Text pane says Loading…, until `enter` opens the first slot.
+  - If `init` fails, the drawing and Output give the reason, Run and Format are disabled, and the error goes to the console. Nothing is rethrown.
+  - `showFailure` says the text is saved only when the editor holds what storage holds, and otherwise says to copy it before reloading.
+- **Diagnostics** (`dc08a7f`): each row's position is a button labelled "Go to row:col". Its click is the row's, and focusing it lights the mark as hovering does.
+
+**Gate:**
+- **The playground's Node checks:** all 114 pass.
+- **In the browser pane:**
+  - With the wasm deleted: the message showed in the drawing and Output, Run and Format were disabled, and the page stayed 320 px wide at 320 px.
+  - At 320 px with touch, from empty storage: the editor was writable once the tour opened. Step 3 was finished by tapping the wire and then Remove, and step 5 by tapping the node and then Remove.
+  - Focusing 9:1's position and pressing Enter selected the `?` there, in the editor.
+- **`check-pages`:** passed against the local build and against the live site (`gh-pages` `26584e7`, built from `dc08a7f`), which keeps `assets/912201e4c371/` beside the new `assets/50cc0f92f328/`.
+
+**Not checked:** a real phone; a screen reader reading the position buttons.
