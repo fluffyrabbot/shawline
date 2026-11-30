@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the playground into playground/dist: the page, and beside it
 # assets/<hash>/ holding the wasm package (web target), Shawline Mono, the
-# corpus examples and the scripts and style, plus node/, the wasm package's
+# corpus programs and examples/ sheets, gallery.json, and the scripts and
+# style, plus node/, the wasm package's
 # Node target for test.mjs. Serve it with `python3 -m http.server -d playground/dist`.
 #
 # The hash is of the assets' contents, so a browser holding a cached page
@@ -44,9 +45,15 @@ for f in "$root"/corpus/[0-7][0-9]-*.shaw; do
     names+=("\"$(basename "$g" .shaw)\"")
   done
 done
+# Then the sheets in examples/, after the corpus as in the gallery.
+for f in "$root"/examples/*.shaw; do
+  cp "$f" "$staging/examples/"
+  names+=("\"$(basename "$f" .shaw)\"")
+done
 (IFS=,; echo "[${names[*]}]") > "$staging/examples/index.json"
+cp "$here/gallery.json" "$staging/"
 
-cp "$here"/style.css "$here"/app.js "$here"/tour.js "$here"/drafts.js "$here"/docs.js \
+cp "$here"/style.css "$here"/app.js "$here"/tour.js "$here"/drafts.js "$here"/docs.js "$here"/gallery.js \
   "$here"/flight.js "$here"/layer.js "$here"/worker.js "$here"/studio.js "$here"/palette.js "$here"/view.js "$staging/"
 
 hash="$(cd "$staging" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | cut -c1-12)"

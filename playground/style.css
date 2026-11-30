@@ -698,3 +698,71 @@ kbd {
   .tour-text { flex-basis: 100%; order: 1; }
   .tour-next, .tour-close { order: 2; }
 }
+
+/* The gallery and the confirmation to remove a sheet: modal dialogs over
+   the page, in its colours. The gallery's padding is its children's, so a
+   click on the dialog itself is a click on the backdrop. */
+dialog {
+  background: var(--background);
+  color: var(--text);
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  padding: 0;
+}
+dialog::backdrop { background: color-mix(in srgb, #000 40%, transparent); }
+
+.gallery {
+  width: min(1200px, calc(100vw - 16px));
+  max-width: none;
+  max-height: calc(100dvh - 16px);
+  flex-direction: column;
+}
+.gallery[open] { display: flex; }
+.gallery-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px clamp(12px, 3vw, 24px);
+  border-bottom: 1px solid var(--rule);
+}
+.gallery-head h2 { font-size: 17px; font-weight: 600; }
+.cards {
+  list-style: none;
+  margin: 0;
+  padding: clamp(12px, 3vw, 24px);
+  overflow: auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+  gap: 16px;
+}
+.cards li { display: flex; min-width: 0; }
+.card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  width: 100%;
+  padding: 10px;
+  text-align: left;
+  border-radius: 8px;
+}
+.card-drawing {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 160px;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  overflow: hidden;
+  color: var(--comment);
+  font-size: 13px;
+}
+.card-drawing svg { width: 100%; height: 100%; }
+.card-label { font-weight: 600; overflow-wrap: anywhere; }
+.card-line { font-size: 13px; line-height: 1.45; color: var(--comment); overflow-wrap: anywhere; }
+
+#remove-sheet, #gallery-open { white-space: nowrap; }
+.confirm { width: min(420px, calc(100vw - 32px)); }
+.confirm form { padding: 18px 20px; display: grid; gap: 16px; }
+.confirm-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; }

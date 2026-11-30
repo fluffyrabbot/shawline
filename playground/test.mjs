@@ -607,6 +607,96 @@ test("the single pre-draft sheet moves into its example's draft", () => {
   assert.equal(stuck.getItem("shawline.source"), "kept", "the old key stays until the move succeeds");
 });
 
+// Your sheets: slots of their own beside the examples, listed in storage,
+// so a reload (a fresh Store over the same storage) finds them again.
+
+const { isYours, sheetLabel } = await import("./drafts.js");
+
+test("your sheets survive a reload, in the order they were made", () => {
+  const storage = memory();
+  const store = new Store(storage);
+  assert.deepEqual(store.yours(), []);
+  const first = store.newSheet();
+  const second = store.newSheet();
+  assert.deepEqual([first, second], ["yours-new-1", "yours-new-2"]);
+  assert.equal(store.draft(first), "", "a new sheet is empty");
+  assert.equal(store.saveDraft(first, double, undefined), true);
+  assert.equal(store.saveDraft(second, "", undefined), true, "an emptied sheet keeps its text");
+  const reloaded = new Store(storage);
+  assert.deepEqual(reloaded.yours(), [first, second]);
+  assert.equal(reloaded.draft(first), double);
+  assert.equal(reloaded.draft(second), "");
+  assert.equal(reloaded.newSheet(), "yours-new-3");
+});
+
+test("removing a sheet of yours leaves the examples' drafts and your other sheets alone", () => {
+  const storage = memory();
+  const store = new Store(storage);
+  store.saveDraft("03-double", "my double", "original");
+  store.saveDraft(TOUR_SLOT, "tour edits", "original");
+  const kept = store.newSheet();
+  const gone = store.newSheet();
+  store.saveDraft(kept, "kept", undefined);
+  store.saveDraft(gone, "gone", undefined);
+  store.set(`stopped.${gone}`, "set aside");
+  assert.equal(store.removeSheet(gone), true);
+  const reloaded = new Store(storage);
+  assert.deepEqual(reloaded.yours(), [kept]);
+  assert.deepEqual([reloaded.draft(gone), reloaded.stopped(gone)], [null, null]);
+  assert.equal(reloaded.draft(kept), "kept");
+  assert.equal(reloaded.draft("03-double"), "my double");
+  assert.equal(reloaded.draft(TOUR_SLOT), "tour edits");
+  assert.equal(reloaded.removeSheet("03-double"), false, "an example is never removed");
+  assert.equal(reloaded.draft("03-double"), "my double");
+  assert.equal(reloaded.newSheet(), "yours-new-3", "a removed sheet's id is never reused");
+});
+
+test("a new sheet's id can't be a link's, and refused storage keeps nothing", () => {
+  const store = new Store(memory());
+  const made = store.newSheet();
+  assert.ok(isYours(made) && !isYours("03-double") && !isYours(TOUR_SLOT));
+  // Wave 2 names a link's sheet `yours-<hex>`.
+  assert.doesNotMatch(made, /^yours-[0-9a-f]+$/);
+  const full = memory({ full: true });
+  assert.equal(new Store(full).newSheet(), null);
+  assert.equal(full.map.size, 0);
+  assert.equal(new Store(null).newSheet(), null);
+  assert.deepEqual(new Store(null).yours(), []);
+});
+
+test("a sheet of yours is labelled by its first definition's name and reading", () => {
+  assert.equal(sheetLabel(sheet(double).definition_names(), shawline.reading), "·𐑛𐑳𐑚𐑩𐑤 dubəl");
+  assert.equal(sheetLabel(sheet("").definition_names(), shawline.reading), "Untitled sheet");
+  assert.equal(sheetLabel(sheet("\t·𐑛\n").definition_names(), shawline.reading), "Untitled sheet");
+});
+
+// The gallery: every entry names a sheet the build holds, and it opens.
+
+const assets = (() => {
+  const page = readFileSync(here("dist/index.html"), "utf8");
+  return here(`dist/${page.match(/assets\/[0-9a-f]{12}/)[0]}`);
+})();
+const built = (path) => readFileSync(`${assets}/${path}`, "utf8");
+
+test("every gallery entry names a sheet in the build, and it opens", () => {
+  const gallery = JSON.parse(built("gallery.json"));
+  const listed = JSON.parse(built("examples/index.json"));
+  assert.deepEqual(gallery, JSON.parse(readFileSync(here("gallery.json"), "utf8")));
+  assert.ok(gallery.length > 0);
+  for (const { sheet: name, line } of gallery) {
+    assert.ok(listed.includes(name), `${name} isn't in the picker`);
+    assert.ok(typeof line === "string" && line.length > 0, `${name} has no line`);
+    const opened = sheet(built(`examples/${name}.shaw`));
+    assert.deepEqual(opened.diagnostics().filter((d) => d.severity === "error"), [], name);
+    for (const dark of [false, true]) {
+      for (const gloss of [false, true]) assert.match(opened.render(dark, gloss) ?? "", /^<svg/, `${name} draws`);
+    }
+  }
+  for (const name of readdirSync(here("../examples")).filter((f) => f.endsWith(".shaw"))) {
+    assert.equal(built(`examples/${name}`), readFileSync(here(`../examples/${name}`), "utf8"));
+  }
+});
+
 // The guided tour reads the sheet, not the clicks: drive 03-double through
 // the edits each step asks for and check that it advances to the end.
 
