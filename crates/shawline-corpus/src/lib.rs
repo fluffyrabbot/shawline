@@ -84,10 +84,12 @@ pub const STAGES: &[Stage] = &[
         name: "poster.svg",
         run: |src| {
             let doc = Doc::new(src);
-            match doc.grid() {
-                Ok(grid) => shawline_render::poster(
+            match doc.analysis() {
+                Ok((grid, diagram, sheet)) => shawline_render::poster(
                     grid,
-                    &Poster { gloss: true, names: doc.definition_names(), ..Poster::default() },
+                    diagram,
+                    Some(&shawline_render::glosses(grid, diagram, sheet)),
+                    &Poster { names: doc.definition_names(), ..Poster::default() },
                 ),
                 Err(errors) => lines(errors),
             }

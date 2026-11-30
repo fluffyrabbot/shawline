@@ -8,8 +8,9 @@
 //! [`render_with`](crate::render_with).
 
 use shawline_grid::Grid;
+use shawline_shape::Diagram;
 
-use crate::Theme;
+use crate::{GlossLayout, Theme};
 
 /// Space between the paper's edge and anything drawn, on every side.
 pub const MARGIN_MM: f64 = 15.0;
@@ -43,15 +44,12 @@ impl Paper {
     }
 }
 
-/// How to draw a poster.
+/// How to draw a poster. Whether the drawing shows its gloss strips is
+/// the caller's [`GlossLayout`], as for [`render_with`](crate::render_with);
+/// the title shows readings either way.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Poster {
     pub theme: Theme,
-    /// Draw the drawing with its gloss strips, as [`render_with`]
-    /// does. The title shows readings either way.
-    ///
-    /// [`render_with`]: crate::render_with
-    pub gloss: bool,
     pub paper: Paper,
     /// The definitions' names in sheet order, without their namer dots, as
     /// `shawline_doc::Doc::definition_names` gives them. The title shows
@@ -68,15 +66,20 @@ pub struct Poster {
 /// at the foot reading "drawn in Shawline" in the comment ink. The
 /// background fills the whole page. The source text rides along in
 /// `<desc>`, as [`render`](crate::render) puts it.
-pub fn poster(grid: &Grid, poster: &Poster) -> String {
-    let _ = (grid, poster);
+///
+/// `diagram` is `grid`'s, and `glosses`, from the same revision, draws the
+/// gloss strips as [`render_with`](crate::render_with) does; `None` draws
+/// the drawing plain.
+pub fn poster(grid: &Grid, diagram: &Diagram, glosses: Option<&GlossLayout>, poster: &Poster) -> String {
+    let _ = (grid, diagram, glosses, poster);
     todo!("P12 wave 1, agent R")
 }
 
 /// The width in millimetres that [`poster`] draws one cell at, for Studio's
 /// warning below [`LEGIBLE_CELL_MM`]. It is the cell width of the same
-/// layout, orientation included.
-pub fn cell_mm(grid: &Grid, poster: &Poster) -> f64 {
-    let _ = (grid, poster);
+/// layout, orientation included; `glossed` says whether the drawing has
+/// gloss strips, which space its rows [`row_pitch`](crate::row_pitch) apart.
+pub fn cell_mm(grid: &Grid, glossed: bool, poster: &Poster) -> f64 {
+    let _ = (grid, glossed, poster);
     todo!("P12 wave 1, agent R")
 }
