@@ -89,7 +89,9 @@ h1 {
   font: italic 17px/1.4 var(--serif);
 }
 
-.controls { display: flex; align-items: center; gap: 28px; }
+/* Wraps at every width: the picker is as wide as the longest sheet name,
+   and Remove sheet shows only for a sheet of yours. */
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px; }
 
 .label, h2 {
   font-size: 12px;
