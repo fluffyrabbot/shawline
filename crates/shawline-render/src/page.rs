@@ -16,7 +16,7 @@ use shawline_grid::Grid;
 use shawline_shape::Diagram;
 
 use crate::cells::{Fill, Ink, Stroke};
-use crate::{GlossLayout, MARGIN_MM, MAX_CELL_MM, Poster, draw, drawing, escape, row_pitch, source};
+use crate::{GlossLayout, LEGIBLE_CELL_MM, MARGIN_MM, MAX_CELL_MM, Poster, draw, drawing, escape, row_pitch, source};
 
 /// The harness definition, left out of the title when another name is there.
 const MAIN: &str = "𐑥𐑱𐑯";
@@ -35,10 +35,14 @@ const LINE_HEIGHT: f64 = CELL_HEIGHT + GLOSS_HEIGHT;
 const BAND_SHARE: f64 = 0.25;
 /// Clear space between the title band and the drawing.
 const BAND_GAP_MM: f64 = 8.0;
-/// The colophon. The gloss skeletons have no capitals.
-const COLOPHON: &str = "drawn in shawline";
-/// One colophon character's advance; its box is twice as high.
-const COLOPHON_ADVANCE_MM: f64 = 1.8;
+/// The colophon's words before the language's name, a space included.
+const COLOPHON: &str = "drawn in ";
+/// The language's name, drawn as the title draws a definition's.
+const SHAWLINE: &str = "𐑖𐑷𐑤𐑲𐑯";
+/// The cell width of the name in the colophon: the legibility floor, so its
+/// reading, half as large, can still be read. "drawn in" is drawn at twice
+/// the gloss size, where its x-height and baseline are the name's.
+const COLOPHON_CELL_MM: f64 = LEGIBLE_CELL_MM;
 /// Clear space between the drawing and the colophon.
 const COLOPHON_GAP_MM: f64 = 6.0;
 /// Ink reaches half the pen's width beyond a stroke's centreline, so a
@@ -116,7 +120,8 @@ fn turned(size: (f64, f64), cols: usize, rows: usize, pitch: f64, names: &[Strin
     let inner = (width - 2.0 * MARGIN_MM, height - 2.0 * MARGIN_MM);
     let band = band(names, inner.0, inner.1 * BAND_SHARE);
     let top = band.as_ref().map_or(MARGIN_MM, |b| MARGIN_MM + b.height + BAND_GAP_MM);
-    let colophon_height = COLOPHON_ADVANCE_MM * GLOSS_HEIGHT / GLOSS_WIDTH;
+    let colophon_scale = COLOPHON_CELL_MM / CELL_WIDTH;
+    let colophon_height = LINE_HEIGHT * colophon_scale;
     let bottom = height - MARGIN_MM - colophon_height - COLOPHON_GAP_MM;
 
     // The drawing's ink, in glyph units, fitted into what is left.
@@ -127,7 +132,7 @@ fn turned(size: (f64, f64), cols: usize, rows: usize, pitch: f64, names: &[Strin
         MARGIN_MM + (room.0 - ink.0 * scale) / 2.0 + OVERHANG * scale,
         top + (room.1 - ink.1 * scale) / 2.0 + OVERHANG * scale,
     );
-    let colophon_width = advance(COLOPHON) * COLOPHON_ADVANCE_MM / GLOSS_WIDTH;
+    let colophon_width = colophon().1 * colophon_scale;
     let colophon = ((width - colophon_width) / 2.0, height - MARGIN_MM - colophon_height);
     Page { size, band, origin, cell: scale * CELL_WIDTH, colophon }
 }
@@ -202,13 +207,17 @@ pub(crate) fn svg(grid: &Grid, diagram: &Diagram, glosses: Option<&GlossLayout>,
         theme.background
     );
     if let Some(band) = &page.band {
-        let (strokes, fills) = title(&band.names);
+        let (strokes, fills) = title(&band.names, Ink::Text);
         draw(&mut out, &group("poster-title", band.origin, band.scale), &strokes, &fills, theme);
     }
     let (strokes, fills) = drawing(grid, diagram, glosses);
     draw(&mut out, &group("poster-drawing", page.origin, page.cell / CELL_WIDTH), &strokes, &fills, theme);
-    let (strokes, fills) = gloss_line(COLOPHON, (0.0, 0.0));
-    let scale = COLOPHON_ADVANCE_MM / GLOSS_WIDTH;
+    let (name, _) = colophon();
+    let (mut strokes, mut fills) = gloss_line(COLOPHON, (0.0, 0.0), 2.0);
+    let (s, f) = title(std::slice::from_ref(&name), Ink::Comment);
+    strokes.extend(s);
+    fills.extend(f);
+    let scale = COLOPHON_CELL_MM / CELL_WIDTH;
     draw(&mut out, &group("poster-colophon", page.colophon, scale), &strokes, &fills, theme);
     out.push_str("</svg>\n");
     out
@@ -225,9 +234,17 @@ fn group(id: &str, (x, y): (f64, f64), scale: f64) -> String {
     )
 }
 
-/// The title's names in the text ink, each reading centred beneath its
-/// name in the comment ink.
-fn title(titles: &[Title]) -> (Vec<Stroke>, Vec<Fill>) {
+/// The colophon in its own glyph units, a name cell wide each: the name
+/// placed after "drawn in", and the width of the whole line.
+fn colophon() -> (Title, f64) {
+    let mut name = Title::new(SHAWLINE);
+    name.at = (2.0 * advance(COLOPHON), 0.0);
+    let width = name.at.0 + name.width;
+    (name, width)
+}
+
+/// Names in `ink`, each reading centred beneath its name in the comment ink.
+fn title(titles: &[Title], ink: Ink) -> (Vec<Stroke>, Vec<Fill>) {
     let (mut strokes, mut fills) = (Vec::new(), Vec::new());
     for t in titles {
         let (x, y) = t.at;
@@ -235,12 +252,12 @@ fn title(titles: &[Title]) -> (Vec<Stroke>, Vec<Fill>) {
         for (i, ch) in t.name.chars().enumerate() {
             if let Some(s) = skeleton(ch) {
                 let at = Affine::translate((left + i as f64 * CELL_WIDTH, y));
-                place(&mut strokes, &mut fills, &s.transformed(at), Ink::Text);
+                place(&mut strokes, &mut fills, &s.transformed(at), ink);
             }
         }
         if let Some(reading) = &t.reading {
             let left = x + (t.width - advance(reading)) / 2.0;
-            let (s, f) = gloss_line(reading, (left, y + CELL_HEIGHT));
+            let (s, f) = gloss_line(reading, (left, y + CELL_HEIGHT), 1.0);
             strokes.extend(s);
             fills.extend(f);
         }
@@ -248,13 +265,14 @@ fn title(titles: &[Title]) -> (Vec<Stroke>, Vec<Fill>) {
     (strokes, fills)
 }
 
-/// `text` in gloss characters from `at`, in the comment ink. A character
-/// with no skeleton, a space say, leaves its advance blank.
-fn gloss_line(text: &str, (x, y): (f64, f64)) -> (Vec<Stroke>, Vec<Fill>) {
+/// `text` in gloss characters `size` times their own, from `at`, in the
+/// comment ink. A character with no skeleton, a space say, leaves its
+/// advance blank.
+fn gloss_line(text: &str, (x, y): (f64, f64), size: f64) -> (Vec<Stroke>, Vec<Fill>) {
     let (mut strokes, mut fills) = (Vec::new(), Vec::new());
     for (i, ch) in text.chars().enumerate() {
         if let Some(s) = gloss_skeleton(ch) {
-            let at = Affine::translate((x + i as f64 * GLOSS_WIDTH, y));
+            let at = Affine::translate((x + i as f64 * GLOSS_WIDTH * size, y)) * Affine::scale(size);
             place(&mut strokes, &mut fills, &s.transformed(at), Ink::Comment);
         }
     }
@@ -456,6 +474,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_colophon_names_shawline_with_its_reading_in_the_comment_ink() {
+        let (name, width) = colophon();
+        assert_eq!(name.name, "·𐑖𐑷𐑤𐑲𐑯");
+        assert_eq!(name.reading.as_deref(), Some("shawlien"));
+        assert_eq!(width, 2.0 * advance(COLOPHON) + name.width);
+
+        let svg = draw(HELLO, true, &options(Paper::A4, &["𐑥𐑱𐑯"]));
+        let group = &svg[svg.find(r#"id="poster-colophon""#).unwrap()..];
+        let group = &group[..group.find("</g>").unwrap()];
+        let comment = Theme::LIGHT.comment.to_string();
+        let inks: Vec<&str> = group.split(r#"stroke=""#).skip(1).map(|rest| &rest[..7]).collect();
+        assert!(!inks.is_empty() && inks.iter().all(|&ink| ink == comment), "{inks:?}");
+
+        // One line centred at the foot, two lines tall under the name.
+        let (tree, per_px) = tree(&svg);
+        let [left, _, right, bottom] = ink(&tree, per_px, "poster-colophon").unwrap();
+        assert!(((left + right) / 2.0 - 105.0).abs() < 1.0, "{left} {right}");
+        assert!(bottom <= 297.0 - MARGIN_MM && bottom > 297.0 - MARGIN_MM - 1.0, "{bottom}");
     }
 
     #[test]
