@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Shawline Studio</title>
   <meta name="description" content="A dataflow programming language you draw.">
-  <link rel="preload" href="assets/912201e4c371/ShawlineMono.ttf" as="font" type="font/ttf" crossorigin>
-  <link rel="stylesheet" href="assets/912201e4c371/style.css">
+  <link rel="preload" href="assets/50cc0f92f328/ShawlineMono.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="stylesheet" href="assets/50cc0f92f328/style.css">
   <script>
     // Set the theme before first paint so the page never flashes. Reading
     // storage throws where it is disabled.
@@ -17,7 +17,7 @@
         theme ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
     }
   </script>
-  <script type="module" src="assets/912201e4c371/app.js"></script>
+  <script type="module" src="assets/50cc0f92f328/app.js"></script>
 </head>
 <body>
   <header>
@@ -67,7 +67,7 @@
         <h2 id="source-label">Text</h2>
         <span id="cursor" class="meta" aria-live="off">1:1</span>
         <span class="spacer"></span>
-        <span id="note" class="meta" role="status"></span>
+        <span id="note" class="meta" role="status">Loading…</span>
         <button type="button" id="format" class="quiet" title="Redraw in canonical form">Format</button>
         <button type="button" id="run" class="primary" title="Run ·𐑥𐑱𐑯, the main definition (Ctrl+Enter)"
           data-plain-title="Run ·𐑥𐑱𐑯, the main definition (Ctrl+Enter)">Run</button>
@@ -75,7 +75,7 @@
       <div class="editor">
         <div id="marks" aria-hidden="true"></div>
         <textarea id="editor" spellcheck="false" autocomplete="off" autocapitalize="off"
-          wrap="off" aria-label="Shawline text"></textarea>
+          wrap="off" aria-label="Shawline text" readonly></textarea>
       </div>
     </section>
 
