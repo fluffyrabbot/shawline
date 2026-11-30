@@ -62,10 +62,10 @@ pub struct Poster {
 /// The poster: a page of `poster.paper` in whichever orientation gives the
 /// larger cell, [`MARGIN_MM`] clear on every side. Top to bottom: the title
 /// band, the drawing scaled to fit what is left at no more than
-/// [`MAX_CELL_MM`] per cell width and centred in it, and a one-line colophon
-/// at the foot reading "drawn in Shawline" in the comment ink. The
-/// background fills the whole page. The source text rides along in
-/// `<desc>`, as [`render`](crate::render) puts it.
+/// [`MAX_CELL_MM`] per cell width and centred in it, and a colophon at the
+/// foot reading "drawn in ·𐑖𐑷𐑤𐑲𐑯", with the name's reading beneath, in the
+/// comment ink. The background fills the whole page. The source text rides
+/// along in `<desc>`, as [`render`](crate::render) puts it.
 ///
 /// `diagram` is `grid`'s, and `glosses`, from the same revision, draws the
 /// gloss strips as [`render_with`](crate::render_with) does; `None` draws
