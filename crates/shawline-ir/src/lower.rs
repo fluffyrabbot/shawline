@@ -6,7 +6,7 @@ use std::collections::{BinaryHeap, HashMap, VecDeque};
 use shawline_grid::{Diagnostic, Pos};
 use shawline_syntax::ast::{self, Endpoint, Graph, Literal, Node, NodeKind, Sheet};
 use shawline_syntax::message::{self, Port};
-use shawline_vm::bytecode::Prim;
+use shawline_vm::builtin::Builtin;
 
 use crate::compile::{MAX_REGISTERS, frame_bound};
 use crate::ir::{self, Block, FuncId, Function, Inst, Op, Program, Value};
@@ -114,14 +114,9 @@ pub fn lower(sheet: &Sheet) -> (Option<Program>, Vec<Diagnostic>) {
 
 #[derive(Clone, Copy)]
 enum Callee {
-    Prim(Prim),
-    /// `𐑯𐑦𐑤` in a box: the empty list, 0→1 (SPEC §9).
-    Nil,
+    Builtin(Builtin),
     Func(FuncId),
 }
-
-/// `𐑯𐑦𐑤`, reserved like the single letters (SPEC §4).
-const NIL: &str = "𐑯𐑦𐑤";
 
 /// A slot no wire feeds, which syntax should already have reported.
 fn unfed(at: Pos, port: Port) -> Diagnostic {
@@ -163,26 +158,21 @@ struct Checker<'a> {
 }
 
 impl Checker<'_> {
-    /// Single letters and `𐑯𐑦𐑤` name primitives only (SPEC §4), so they
-    /// never reach the definition table.
+    /// Built-ins and reserved single letters never reach the definition table (SPEC §4).
     fn resolve(&self, name: &ast::Name) -> Option<Callee> {
-        if name.text == NIL {
-            return Some(Callee::Nil);
-        }
-        let mut chars = name.text.chars();
-        match (chars.next(), chars.next()) {
-            (Some(ch), None) => Prim::from_letter(ch).map(Callee::Prim),
-            _ => self.defs.get(name.text.as_str()).copied().map(Callee::Func),
+        match Builtin::named(&name.text) {
+            Some(builtin) => Some(Callee::Builtin(builtin)),
+            None if name.text.chars().count() == 1 => None,
+            None => self.defs.get(name.text.as_str()).copied().map(Callee::Func),
         }
     }
 
     fn arity(&self, callee: Callee) -> (usize, usize) {
         match callee {
-            Callee::Prim(p) => {
-                let (i, o) = p.arity();
-                (i.into(), o.into())
+            Callee::Builtin(builtin) => {
+                let (inputs, outputs) = builtin.arity();
+                (inputs.into(), outputs.into())
             }
-            Callee::Nil => (0, 1),
             Callee::Func(f) => {
                 let d = &self.sheet.definitions[f as usize];
                 (d.inputs.len(), d.outputs.len())
@@ -377,11 +367,11 @@ impl Checker<'_> {
                     index,
                 };
                 match self.resolve(name).ok_or_else(unknown)? {
-                    Callee::Prim(prim) => Op::Prim {
+                    Callee::Builtin(Builtin::Primitive(prim)) => Op::Prim {
                         prim,
                         args: args(0, slots.len(), &input)?,
                     },
-                    Callee::Nil => Op::Const(Literal::Nil),
+                    Callee::Builtin(Builtin::EmptyList) => Op::Const(Literal::Nil),
                     Callee::Func(func) => Op::Call {
                         func,
                         args: args(0, slots.len(), &input)?,

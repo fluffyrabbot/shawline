@@ -6,6 +6,7 @@ use shawline_doc::Doc;
 use shawline_grid::repertoire::is_word_char;
 use shawline_grid::{Grid, Pos};
 use shawline_syntax::ast::{Definition, Graph, Name, NodeKind, Sheet};
+use shawline_vm::builtin::Builtin;
 use shawline_vm::bytecode::Prim;
 
 use crate::Description;
@@ -15,17 +16,14 @@ fn name_width(name: &Name) -> usize {
 }
 
 enum Callee<'a> {
-    Primitive(Prim),
+    Builtin(Builtin),
     Definition(&'a Definition),
     Unknown,
 }
 
 fn callee<'a>(sheet: &'a Sheet, name: &Name) -> Callee<'a> {
-    let mut chars = name.text.chars();
-    if let (Some(c), None) = (chars.next(), chars.next())
-        && let Some(p) = Prim::from_letter(c)
-    {
-        return Callee::Primitive(p);
+    if let Some(builtin) = Builtin::named(&name.text) {
+        return Callee::Builtin(builtin);
     }
     sheet
         .definitions
@@ -94,7 +92,11 @@ fn graph_hover(
         match &node.kind {
             NodeKind::Call(name) | NodeKind::Inline(name) if covers(name.at, name_width(name)) => {
                 let (text, prim) = match callee(sheet, name) {
-                    Callee::Primitive(p) => (primitive_hover(p), Some(p)),
+                    Callee::Builtin(Builtin::Primitive(p)) => (primitive_hover(p), Some(p)),
+                    Callee::Builtin(builtin @ Builtin::EmptyList) => {
+                        let (inputs, outputs) = builtin.arity();
+                        (format!("**{}** {} · {inputs}→{outputs}", name.text, builtin.gloss()), None)
+                    }
                     Callee::Definition(def) => (definition_hover(def), None),
                     Callee::Unknown => return None,
                 };
@@ -174,4 +176,20 @@ fn definition_hover(def: &Definition) -> String {
         names(&def.inputs),
         names(&def.outputs),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boxed_empty_list_has_a_description_with_or_without_readings() {
+        let doc = Doc::new(include_str!("../../../corpus/14-nil-box.shaw"));
+        let hover = Pos::new(5, 7);
+        let plain = describe(&doc, hover, false).unwrap();
+        assert_eq!((plain.at, plain.width, plain.text.as_str()), (Pos::new(5, 6), 3, "**𐑯𐑦𐑤** empty list · 0→1"));
+        let read = describe(&doc, hover, true).unwrap();
+        assert_eq!((read.at, read.width), (plain.at, plain.width));
+        assert_eq!(read.text, "**𐑯𐑦𐑤** empty list · 0→1\n\nReading: `nil` · Type: `nil`");
+    }
 }

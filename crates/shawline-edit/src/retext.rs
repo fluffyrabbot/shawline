@@ -13,11 +13,12 @@ use shawline_grid::{Dir, Grid, Pos};
 use shawline_shape::stroke::Kind;
 use shawline_shape::structure::{self, Across, Mapping, Routing, Structure, TextPart};
 use shawline_shape::{Diagram, PortKind, Text, TextKind, recognize};
+use shawline_vm::builtin::EMPTY_LIST_NAME;
 
 use crate::canon::Sheets;
 use crate::cut::render;
 use crate::mapped::{self, Read};
-use crate::model::{Model, NIL};
+use crate::model::Model;
 use crate::sheet::across;
 use crate::{BoxKind, Blockage, Edited, Refusal, RefusalKind, Remedy};
 
@@ -81,7 +82,7 @@ impl Role {
 
     /// Whether `kind` and `content` may stand in this role.
     fn takes(self, kind: TextKind, content: &str, old: TextKind) -> bool {
-        let value = matches!(kind, TextKind::Number | TextKind::Literal) || (kind == TextKind::Word && content == NIL);
+        let value = matches!(kind, TextKind::Number | TextKind::Literal) || (kind == TextKind::Word && content == EMPTY_LIST_NAME);
         let name = kind == TextKind::Word && !content.contains('·');
         match self {
             Role::Constant | Role::Guard => value,

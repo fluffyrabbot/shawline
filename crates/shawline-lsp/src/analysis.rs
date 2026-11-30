@@ -6,7 +6,7 @@ use lsp_types::{SemanticTokenModifier, SemanticTokenType};
 use shawline_doc::Doc;
 use shawline_grid::Pos;
 use shawline_syntax::ast::{Graph, Literal, Name, NodeKind};
-use shawline_vm::bytecode::Prim;
+use shawline_vm::builtin::Builtin;
 
 /// Token types, in legend order.
 pub const TOKEN_TYPES: [SemanticTokenType; 7] = [
@@ -128,7 +128,11 @@ fn graph_tokens(
     for node in &graph.nodes {
         match &node.kind {
             NodeKind::Call(name) | NodeKind::Inline(name) => {
-                let kind = if is_primitive(name) { Kind::CallPrimitive } else { Kind::CallDefinition };
+                let kind = match Builtin::named(&name.text) {
+                    Some(Builtin::Primitive(_)) => Kind::CallPrimitive,
+                    Some(Builtin::EmptyList) => Kind::Nil,
+                    None => Kind::CallDefinition,
+                };
                 out.push(Token {
                     at: name.at,
                     width: name_width(name),
@@ -170,12 +174,6 @@ fn literal_kind(lit: &Literal) -> Kind {
 
 fn name_width(name: &Name) -> usize {
     name.text.chars().count()
-}
-
-/// Whether a call names a primitive: one letter of SPEC §9's table.
-fn is_primitive(name: &Name) -> bool {
-    let mut chars = name.text.chars();
-    matches!((chars.next(), chars.next()), (Some(c), None) if Prim::from_letter(c).is_some())
 }
 
 /// Hover text for the word covering `at`, with the hovered cells' first cell

@@ -4,6 +4,7 @@
 //! agents. Built in Wave A (agent A4). See `docs/HISTORY.md`.
 
 mod asm;
+pub mod builtin;
 pub mod bytecode;
 mod record;
 mod show;

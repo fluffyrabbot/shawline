@@ -21,11 +21,12 @@ use shawline_shape::structure::{
     Across, BoxPart, Mapping, Part, PortPart, Routing, Structure, TextPart,
 };
 use shawline_shape::{BoxStyle, Diagram, EndKind, PortKind, TextKind};
+use shawline_vm::builtin::{Builtin, EMPTY_LIST_NAME};
 use shawline_vm::bytecode::Prim;
 
 use crate::canon::{Sheets, tidy};
 use crate::BoxKind;
-use crate::model::{Model, NIL, Sink, Source, Term, no_sink, no_source};
+use crate::model::{Model, Sink, Source, Term, no_sink, no_source};
 use crate::router::{self, BEND, BUDGET, CLEARANCE, Cell, Found, LATE, Miss, Start, TEE, TEE_AT, Terrain, toward};
 use crate::sheet::{glyph, keep_clear};
 use crate::{Blockage, Candidate, Placed, Refusal, RefusalKind};
@@ -1047,24 +1048,23 @@ pub(crate) fn palette(doc: &Doc, from: Option<Pos>) -> Vec<Candidate> {
     }
     let mut out: Vec<Candidate> = order
         .into_iter()
-        .map(|p| {
-            let (inputs, outputs) = p.arity();
+        .map(Builtin::Primitive)
+        .chain([Builtin::EmptyList])
+        .map(|builtin| {
+            let (inputs, outputs) = builtin.arity();
+            let (word, mirror) = match builtin {
+                Builtin::Primitive(p) => (p.letter().to_string(), Some(p.mirror().letter().to_string())),
+                Builtin::EmptyList => (EMPTY_LIST_NAME.to_owned(), None),
+            };
             Candidate {
-                word: p.letter().to_string(),
+                word,
                 inputs: inputs.into(),
                 outputs: outputs.into(),
-                gloss: p.gloss().to_owned(),
-                mirror: Some(p.mirror().letter().to_string()),
+                gloss: builtin.gloss().to_owned(),
+                mirror,
             }
         })
         .collect();
-    out.push(Candidate {
-        word: NIL.to_owned(),
-        inputs: 0,
-        outputs: 1,
-        gloss: "empty list".to_owned(),
-        mirror: None,
-    });
     if let Some(sheet) = doc.sheet() {
         let mut seen = HashSet::new();
         for def in &sheet.definitions {

@@ -12,13 +12,10 @@ use shawline_grid::{Dir, Grid, Pos, Rect};
 use shawline_shape::stroke::Kind;
 use shawline_shape::structure::{self, Across, End};
 use shawline_shape::{Diagram, EndKind, Port, PortKind, TextKind};
+use shawline_vm::builtin::EMPTY_LIST_NAME;
 
 use crate::{BoxKind, Blockage, Refusal, RefusalKind};
 use crate::sheet::{across, borders, text_cells};
-
-/// The empty list's word (SPEC §9), the one constant written as a word.
-pub(crate) const NIL: &str = "𐑯𐑦𐑤";
-
 
 /// Where a wire may run: a box's interior (a definition) or one arm of a
 /// switch, as (box index, arm index).
@@ -214,7 +211,7 @@ impl<'a> Model<'a> {
     pub(crate) fn constant(&self, t: usize) -> Option<Scope> {
         let text = &self.diagram.texts[t];
         let literal = matches!(text.kind, TextKind::Number | TextKind::Literal)
-            || (text.kind == TextKind::Word && text.content == NIL);
+            || (text.kind == TextKind::Word && text.content == EMPTY_LIST_NAME);
         if !literal || text.title_of.is_some() || text.divider_of.is_some() {
             return None;
         }

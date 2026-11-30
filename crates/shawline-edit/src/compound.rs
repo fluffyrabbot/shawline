@@ -8,11 +8,12 @@ use shawline_grid::Pos;
 
 use shawline_grid::Dir;
 use shawline_shape::TextKind;
+use shawline_vm::builtin::EMPTY_LIST_NAME;
 
 use crate::canon::Sheets;
 use crate::cut::render;
 use crate::mapped::{self, compose};
-use crate::model::{Model, NIL, no_sink, no_source};
+use crate::model::{Model, no_sink, no_source};
 use crate::retext::token;
 use crate::wiring::node_rect;
 use crate::{Blockage, Edited, NewSource, Placed, Refusal, RefusalKind, connect, disconnect, place_node};
@@ -167,7 +168,7 @@ pub(crate) fn feed(doc: &Doc, to: Pos, source: &NewSource) -> Result<Edited, Ref
 /// or `𐑯𐑦𐑤`.
 fn is_constant(content: &str) -> bool {
     token(content).is_some_and(|t| {
-        matches!(t.kind, TextKind::Number | TextKind::Literal) || (t.kind == TextKind::Word && t.content == NIL)
+        matches!(t.kind, TextKind::Number | TextKind::Literal) || (t.kind == TextKind::Word && t.content == EMPTY_LIST_NAME)
     })
 }
 

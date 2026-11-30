@@ -9,6 +9,7 @@ use shawline_grid::repertoire::is_word_char;
 use shawline_grid::{Class, Dir, Grid, Pos, classify};
 use shawline_shape::Diagram;
 use shawline_syntax::ast::{Graph, NodeKind, Sheet};
+use shawline_vm::builtin::Builtin;
 use shawline_vm::bytecode::Prim;
 
 use crate::cells::{Fill, Ink, Stroke, ends};
@@ -195,10 +196,7 @@ fn primitives(sheet: &Sheet) -> HashMap<Pos, Prim> {
         for node in &graph.nodes {
             match &node.kind {
                 NodeKind::Call(name) | NodeKind::Inline(name) => {
-                    let mut letters = name.text.chars();
-                    if let (Some(c), None) = (letters.next(), letters.next())
-                        && let Some(p) = Prim::from_letter(c)
-                    {
+                    if let Some(Builtin::Primitive(p)) = Builtin::named(&name.text) {
                         out.insert(name.at, p);
                     }
                 }

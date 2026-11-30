@@ -11,11 +11,12 @@ use shawline_doc::Doc;
 use shawline_grid::{Dir, Grid, Pos, Rect};
 use shawline_shape::structure::{Across, BoxPart, End, Mapping, Part, PortPart, Routing, Structure, TextPart};
 use shawline_shape::{BoxStyle, Diagram, PortKind, Text, TextKind};
+use shawline_vm::builtin::EMPTY_LIST_NAME;
 
 use crate::canon::{Sheets, tidy};
 use crate::cut::render;
 use crate::mapped::{self, Read};
-use crate::model::{Model, NIL};
+use crate::model::Model;
 use crate::retext::token;
 use crate::{Blockage, BoxKind, Edited, Refusal, RefusalKind, Remedy};
 
@@ -28,7 +29,7 @@ pub(crate) fn is_word(word: &str) -> bool {
 /// `content` read as one constant: a number, a `«»` text or `𐑯𐑦𐑤`.
 pub(crate) fn constant(content: &str) -> Option<Text> {
     token(content).filter(|t| {
-        matches!(t.kind, TextKind::Number | TextKind::Literal) || (t.kind == TextKind::Word && t.content == NIL)
+        matches!(t.kind, TextKind::Number | TextKind::Literal) || (t.kind == TextKind::Word && t.content == EMPTY_LIST_NAME)
     })
 }
 

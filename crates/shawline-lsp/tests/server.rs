@@ -377,6 +377,7 @@ const FUNCTION: u64 = 0;
 const PARAMETER: u64 = 1;
 const NUMBER: u64 = 2;
 const STRING: u64 = 3;
+const KEYWORD: u64 = 4;
 const ENUM_MEMBER: u64 = 5;
 const COMMENT: u64 = 6;
 const DECLARATION: u64 = 1;
@@ -409,6 +410,20 @@ fn semantic_tokens_tell_names_apart() {
     ] {
         assert!(tokens.contains(&want), "{want:?} not in {tokens:?}");
     }
+}
+
+#[test]
+fn boxed_empty_list_is_a_keyword_and_has_hover() {
+    let mut client = Client::start(&[PositionEncodingKind::UTF32]);
+    client.open(&corpus("14-nil-box.shaw"));
+    let tokens = semantic_tokens(&mut client);
+    assert!(tokens.contains(&[5, 6, 3, KEYWORD, 0]), "{tokens:?}");
+    let hover = client.hover(Position::new(5, 7));
+    assert_eq!(hover["range"], range(5, 6, 9));
+    assert_eq!(
+        hover["contents"]["value"],
+        "**𐑯𐑦𐑤** empty list · 0→1\n\nReading: `nil` · Type: `nil`"
+    );
 }
 
 #[test]
