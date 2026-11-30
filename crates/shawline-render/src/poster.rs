@@ -71,8 +71,7 @@ pub struct Poster {
 /// gloss strips as [`render_with`](crate::render_with) does; `None` draws
 /// the drawing plain.
 pub fn poster(grid: &Grid, diagram: &Diagram, glosses: Option<&GlossLayout>, poster: &Poster) -> String {
-    let _ = (grid, diagram, glosses, poster);
-    todo!("P12 wave 1, agent R")
+    crate::page::svg(grid, diagram, glosses, poster)
 }
 
 /// The width in millimetres that [`poster`] draws one cell at, for Studio's
@@ -80,6 +79,5 @@ pub fn poster(grid: &Grid, diagram: &Diagram, glosses: Option<&GlossLayout>, pos
 /// layout, orientation included; `glossed` says whether the drawing has
 /// gloss strips, which space its rows [`row_pitch`](crate::row_pitch) apart.
 pub fn cell_mm(grid: &Grid, glossed: bool, poster: &Poster) -> f64 {
-    let _ = (grid, glossed, poster);
-    todo!("P12 wave 1, agent R")
+    crate::page::page(grid.width(), grid.height(), crate::row_pitch(glossed), poster).cell
 }

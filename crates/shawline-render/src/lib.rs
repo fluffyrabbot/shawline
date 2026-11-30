@@ -17,6 +17,7 @@ mod cells;
 mod chain;
 mod geometry;
 mod gloss;
+mod page;
 mod poster;
 mod strip;
 
@@ -118,15 +119,7 @@ pub fn render(grid: &Grid, theme: Theme) -> String {
 /// the shown glosses are drawn in it. Passing `None` gives [`render`]'s output.
 pub fn render_with(grid: &Grid, diagram: &Diagram, theme: Theme, layout: Option<&GlossLayout>) -> String {
     let pitch = row_pitch(layout.is_some());
-    let (mut strokes, mut fills) = cells::pieces(grid, diagram, pitch);
-    if let Some(layout) = layout {
-        strokes.extend(strip::bridges(&strokes, &layout.blocked, pitch));
-        let (glyphs, dots) = strip::pieces(layout.words(), pitch);
-        strokes.extend(glyphs);
-        fills.extend(dots);
-    }
-    let chains = chain::merge(&strokes);
-
+    let (strokes, fills) = drawing(grid, diagram, layout);
     let (w, h) = (
         grid.width() as f64 * CELL_WIDTH + 2.0 * MARGIN,
         grid.height() as f64 * pitch + 2.0 * MARGIN,
@@ -151,24 +144,46 @@ pub fn render_with(grid: &Grid, diagram: &Diagram, theme: Theme, layout: Option<
         num(h),
         theme.background
     );
+    draw(&mut out, "", &strokes, &fills, theme);
+    out.push_str("</svg>\n");
+    out
+}
+
+/// Every stroke and fill of the drawing in grid coordinates, with the gloss
+/// strips when there is a layout.
+fn drawing(grid: &Grid, diagram: &Diagram, layout: Option<&GlossLayout>) -> (Vec<cells::Stroke>, Vec<Fill>) {
+    let pitch = row_pitch(layout.is_some());
+    let (mut strokes, mut fills) = cells::pieces(grid, diagram, pitch);
+    if let Some(layout) = layout {
+        strokes.extend(strip::bridges(&strokes, &layout.blocked, pitch));
+        let (glyphs, dots) = strip::pieces(layout.words(), pitch);
+        strokes.extend(glyphs);
+        fills.extend(dots);
+    }
+    (strokes, fills)
+}
+
+/// One group drawing `strokes` and `fills` in the theme's inks. `attributes`
+/// goes into the group's tag as it is, leading space included.
+fn draw(out: &mut String, attributes: &str, strokes: &[cells::Stroke], fills: &[Fill], theme: Theme) {
+    let chains = chain::merge(strokes);
     let _ = writeln!(
         out,
-        r#"<g fill="none" stroke-width="{STROKE_WEIGHT}" stroke-linecap="round" stroke-linejoin="round">"#
+        r#"<g{attributes} fill="none" stroke-width="{STROKE_WEIGHT}" stroke-linecap="round" stroke-linejoin="round">"#
     );
     // Heads go over every line so a border visibly runs under its port's
     // arrowhead, and wire ends hide beneath them. Text sits on top.
     for ink in [Ink::Wire, Ink::Border] {
-        lines(&mut out, &chains, ink, theme.ink(ink));
+        lines(out, &chains, ink, theme.ink(ink));
     }
     for ink in [Ink::Wire, Ink::Border] {
-        solids(&mut out, &fills, ink, theme.ink(ink));
+        solids(out, fills, ink, theme.ink(ink));
     }
     for ink in [Ink::Text, Ink::Comment] {
-        lines(&mut out, &chains, ink, theme.ink(ink));
-        solids(&mut out, &fills, ink, theme.ink(ink));
+        lines(out, &chains, ink, theme.ink(ink));
+        solids(out, fills, ink, theme.ink(ink));
     }
-    out.push_str("</g>\n</svg>\n");
-    out
+    out.push_str("</g>\n");
 }
 
 /// Lays out the gloss strips from a grid, its diagram and its syntax tree.
