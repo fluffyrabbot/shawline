@@ -327,7 +327,16 @@ function showFailure(error) {
     // The package never loaded, so there was no panic to ask about.
   }
   const message = panic ?? String(error?.message ?? error);
-  statusLine.textContent = `Something went wrong inside Studio (${message}). Your text is saved; reload the page to continue.`;
+  // Only what is in storage survives the reload.
+  let kept = false;
+  try {
+    kept = slot !== null && editor.value === (store.draft(slot) ?? originals.get(baseOf(slot)));
+  } catch {
+    // The module stopped before declaring its slot, so nothing was saved.
+  }
+  const next = kept ? "Your text is saved; reload the page to continue."
+    : "Copy your text before you reload the page: it isn’t saved.";
+  statusLine.textContent = `Something went wrong inside Studio (${message}). ${next}`;
   statusLine.className = "drawing-status refused";
 }
 addEventListener("error", (e) => showFailure(e.error ?? e.message));
@@ -2369,9 +2378,17 @@ function showEdited() {
   if (option) option.textContent = optionLabel(slot, edited);
 }
 
-/** Makes `next` the slot the editor saves into, without touching the text. */
+/**
+ * Makes `next` the slot the editor saves into, without touching the text.
+ * The editor is read-only until the first slot, since text typed with no
+ * slot to save into would be lost when the first sheet arrives.
+ */
 function enter(next) {
   if (next !== TOUR_SLOT) tour.stop();
+  if (slot === null) {
+    editor.readOnly = false;
+    $("note").textContent = "";
+  }
   slot = next;
   store.set("example", next);
   examples.value = next;
@@ -2457,8 +2474,16 @@ async function main() {
   try {
     await init();
   } catch (e) {
-    drawing.replaceChildren(el("p", "hint", "Studio needs WebAssembly, which didn’t load."));
-    throw e;
+    // Nothing works without the package, so say so where a reader looks
+    // first, rather than leave the page looking ready.
+    const why = `Studio couldn’t load its WebAssembly (${e?.message ?? e}). Reload the page to try again.`;
+    drawing.replaceChildren(el("p", "hint", why));
+    output.replaceChildren(el("span", "failure", why));
+    $("note").textContent = "Didn’t load.";
+    runButton.disabled = true;
+    $("format").disabled = true;
+    console.error(e);
+    return;
   }
   readings.checked = store.get("readings") !== "false";
   layer = new Layer({ on: readings.checked, annotate, changed: relayer });
