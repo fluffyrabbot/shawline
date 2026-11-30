@@ -381,8 +381,15 @@ function showProblems() {
 function problem(d, i, repair) {
   const item = el("li", d.severity);
   item.dataset.i = i;
-  // One-based, like the CLI's diagnostic report.
-  item.append(el("span", "pos", `${d.row + 1}:${d.col + 1}`), el("span", "code", d.code), layer.say(el("span", "message"), d.message));
+  // One-based, like the CLI's diagnostic report. The position is the row's
+  // button, so the keyboard can jump too; its click is the row's.
+  const where = `${d.row + 1}:${d.col + 1}`;
+  const at = el("button", "pos", where);
+  at.type = "button";
+  at.setAttribute("aria-label", `Go to ${where}`);
+  at.addEventListener("focus", () => highlight(i, true));
+  at.addEventListener("blur", () => highlight(i, false));
+  item.append(at, el("span", "code", d.code), layer.say(el("span", "message"), d.message));
   if (repair) item.append(fixButton(repair, i));
   item.title = d.severity;
   item.addEventListener("click", () => jumpTo(d));
