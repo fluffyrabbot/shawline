@@ -1,0 +1,452 @@
+#!/usr/bin/env node
+// Smoke check for a Studio build, run after each publish (PLAN P12,
+// Hosting). Opens Studio in headless Chrome at a desktop width and at
+// 320 px, each in a fresh browser context so no draft carries over, and
+// checks that 03-double loads, draws and runs to 42 through the worker. A
+// failed request names a file that a stale or half-published build lacks.
+//
+//   scripts/check-pages https://fluffyrabbot.github.io/shawline/
+//   scripts/check-pages playground/dist     served from 127.0.0.1 by this script
+//
+// Chrome is $CHROME, else the installed Google Chrome. Exits 0 when every
+// check passes, 1 when any fails or the run times out, 2 on a usage error.
+
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { extname, join, resolve, sep } from "node:path";
+
+const TIMEOUT_MS = 90_000;
+// Two visits share the timeout, so a broken build fails each visit's waits
+// in turn and still reports before the backstop fires.
+const VISIT_MS = 30_000;
+const POLL_MS = 100;
+const EXAMPLE = "03-double";
+const EXPECTED_OUTPUT = "42";
+const VIEWPORTS = [
+  { width: 1024, height: 768 },
+  { width: 320, height: 640 },
+];
+const DEFAULT_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const MEDIA_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json",
+  ".wasm": "application/wasm",
+  ".ttf": "font/ttf",
+  ".svg": "image/svg+xml",
+  ".shaw": "text/plain; charset=utf-8",
+};
+
+const usage = "usage: scripts/check-pages <url-or-directory>";
+const target = process.argv[2];
+if (process.argv.length !== 3 || !target) {
+  console.error(usage);
+  process.exit(2);
+}
+
+let step = "starting";
+let server = null;
+let chrome = null;
+let profile = null;
+let devtools = null;
+let shuttingDown = null;
+// Set when an interrupt or the timeout ends the run, which then has its reason printed.
+let abandoned = false;
+
+const backstop = setTimeout(async () => {
+  abandoned = true;
+  console.error(`failed: timed out after ${TIMEOUT_MS / 1000} s while ${step}`);
+  await shutDown();
+  process.exit(1);
+}, TIMEOUT_MS);
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.on(signal, async () => {
+    abandoned = true;
+    console.error(`interrupted by ${signal}`);
+    await shutDown();
+    process.exit(130);
+  });
+}
+
+/** The page's base URL: `target` itself, or a server for a directory. */
+async function resolveBase(target) {
+  if (/^https?:\/\//.test(target)) return target;
+  if (!existsSync(target) || !statSync(target).isDirectory()) {
+    console.error(`${target} is neither an http(s) URL nor a directory\n${usage}`);
+    process.exit(2);
+  }
+  server = await serveDirectory(resolve(target));
+  return `http://127.0.0.1:${server.address().port}/`;
+}
+
+/** Serves `root` without caching, the way Pages serves the site, minus the CDN. */
+function serveDirectory(root) {
+  const handler = async (request, response) => {
+    const path = decodeURIComponent(new URL(request.url, "http://127.0.0.1").pathname);
+    let file = resolve(root, `.${path}`);
+    if (file !== root && !file.startsWith(root + sep)) return response.writeHead(403).end();
+    if (path.endsWith("/")) file = join(file, "index.html");
+    try {
+      const body = await readFile(file);
+      const type = MEDIA_TYPES[extname(file)] ?? "application/octet-stream";
+      response.writeHead(200, { "content-type": type, "cache-control": "no-store" }).end(body);
+    } catch {
+      response.writeHead(404).end();
+    }
+  };
+  return new Promise((done, failed) => {
+    const listener = createServer(handler);
+    listener.once("error", failed);
+    listener.listen(0, "127.0.0.1", () => done(listener));
+  });
+}
+
+/** Starts headless Chrome on a fresh profile and connects to its browser endpoint. */
+async function launchChrome(chromePath) {
+  profile = mkdtempSync(join(tmpdir(), "check-pages-"));
+  chrome = spawn(
+    chromePath,
+    [
+      "--headless=new",
+      "--remote-debugging-port=0",
+      `--user-data-dir=${profile}`,
+      "--no-first-run",
+      "--no-default-browser-check",
+      // Without these, macOS Chrome can ask for the login keychain and
+      // fetch components in the background while the check runs.
+      "--use-mock-keychain",
+      "--disable-background-networking",
+      "--disable-component-update",
+      "about:blank",
+    ],
+    { stdio: ["ignore", "ignore", "pipe"] },
+  );
+  const endpoint = await new Promise((done, failed) => {
+    let text = "";
+    const read = (chunk) => {
+      text += chunk;
+      const match = /DevTools listening on (ws:\/\/\S+)/.exec(text);
+      if (match) {
+        chrome.stderr.off("data", read);
+        // Keep draining so a chatty Chrome never blocks on a full pipe.
+        chrome.stderr.resume();
+        done(match[1]);
+      }
+    };
+    chrome.stderr.setEncoding("utf8");
+    chrome.stderr.on("data", read);
+    chrome.once("error", failed);
+    chrome.once("exit", (code) => failed(new Error(`Chrome exited (${code}) before listening:\n${text.trim()}`)));
+  });
+  const socket = new WebSocket(endpoint);
+  await new Promise((done, failed) => {
+    socket.addEventListener("open", done, { once: true });
+    socket.addEventListener("error", () => failed(new Error(`could not connect to ${endpoint}`)), { once: true });
+  });
+  return new DevTools(socket);
+}
+
+/** A DevTools protocol connection in flat session mode. */
+class DevTools {
+  constructor(socket) {
+    this.socket = socket;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.listeners = new Set();
+    socket.addEventListener("message", (event) => {
+      const message = JSON.parse(event.data);
+      if (message.id === undefined) {
+        for (const listener of this.listeners) listener(message);
+        return;
+      }
+      const call = this.pending.get(message.id);
+      this.pending.delete(message.id);
+      if (message.error) call.failed(new Error(`${call.method}: ${message.error.message}`));
+      else call.done(message.result);
+    });
+    socket.addEventListener("close", () => {
+      for (const call of this.pending.values()) call.failed(new Error(`${call.method}: the browser closed the connection`));
+      this.pending.clear();
+    });
+  }
+
+  send(method, params = {}, sessionId = undefined) {
+    const id = this.nextId++;
+    this.socket.send(JSON.stringify({ id, method, params, sessionId }));
+    return new Promise((done, failed) => this.pending.set(id, { method, done, failed }));
+  }
+
+  /** Calls `listener` with every event; returns a function that stops it. */
+  listen(listener) {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+}
+
+/** Opens `url` at `viewport` in a fresh browser context and runs the five checks. */
+async function visit(url, viewport) {
+  const deadline = Date.now() + VISIT_MS;
+  const { browserContextId } = await devtools.send("Target.createBrowserContext");
+  const { targetId } = await devtools.send("Target.createTarget", { url: "about:blank", browserContextId });
+  const { sessionId } = await devtools.send("Target.attachToTarget", { targetId, flatten: true });
+  const sessions = new Set([sessionId]);
+  const requests = new Map();
+  // A file a worker fails to import fails once per worker started, first
+  // as a 404 and then as an aborted load, so each URL is named once.
+  const failedRequests = new Map();
+  const failRequest = (url, reason) => failedRequests.has(url) || failedRequests.set(url, reason);
+  const problems = new Set();
+
+  const stopListening = devtools.listen((message) => {
+    if (!sessions.has(message.sessionId)) return;
+    const parameters = message.params;
+    const request = `${message.sessionId}:${parameters.requestId}`;
+    switch (message.method) {
+      case "Target.attachedToTarget":
+        // The worker runs programs, so its exceptions and requests count
+        // as much as the page's. It waits for the debugger until watched.
+        sessions.add(parameters.sessionId);
+        watch(parameters.sessionId)
+          .then(() => devtools.send("Runtime.runIfWaitingForDebugger", {}, parameters.sessionId))
+          .catch((error) => problems.add(`could not watch the ${parameters.targetInfo.type}: ${error.message}`));
+        break;
+      case "Runtime.exceptionThrown":
+        problems.add(`uncaught exception: ${describeException(parameters.exceptionDetails)}`);
+        break;
+      case "Runtime.consoleAPICalled":
+        if (parameters.type === "error") problems.add(`console error: ${parameters.args.map(describeValue).join(" ")}`);
+        break;
+      case "Log.entryAdded":
+        // A network entry repeats a failed request, which is reported below with its URL.
+        if (parameters.entry.level === "error" && parameters.entry.source !== "network") {
+          problems.add(`logged error: ${parameters.entry.text}`);
+        }
+        break;
+      case "Network.requestWillBeSent":
+        requests.set(request, parameters.request.url);
+        break;
+      case "Network.responseReceived":
+        // Chrome asks for the origin's favicon on its own; Studio declares none.
+        if (parameters.response.status >= 400 && new URL(parameters.response.url).pathname !== "/favicon.ico") {
+          failRequest(parameters.response.url, `HTTP ${parameters.response.status}`);
+        }
+        break;
+      case "Network.loadingFailed":
+        failRequest(requests.get(request) ?? parameters.requestId, parameters.errorText);
+        break;
+    }
+  });
+
+  try {
+    await watch(sessionId, { page: true });
+    await devtools.send(
+      "Target.setAutoAttach",
+      { autoAttach: true, waitForDebuggerOnStart: true, flatten: true },
+      sessionId,
+    );
+    await devtools.send(
+      "Emulation.setDeviceMetricsOverride",
+      { width: viewport.width, height: viewport.height, deviceScaleFactor: 1, mobile: false },
+      sessionId,
+    );
+    await devtools.send("Page.navigate", { url }, sessionId);
+    const evaluate = (expression) => evaluateIn(sessionId, expression);
+    const poll = (expression) => pollUntil(evaluate, expression, deadline);
+
+    const results = [];
+    const exampleCount = await poll(`(() => {
+      const picker = document.getElementById("examples");
+      if (!picker) return null;
+      const usable = [...picker.options].filter((option) => option.value && !option.disabled && !option.hidden);
+      return usable.length || null;
+    })()`);
+    results.push(
+      exampleCount
+        ? { passed: true, text: `the example picker lists ${exampleCount} examples` }
+        : { passed: false, text: "the example picker lists no examples" },
+    );
+
+    const drawn = await poll(`document.querySelector("#drawing svg") && document.getElementById("editor").value ? true : null`);
+    results.push({ passed: drawn === true, text: `the drawing pane ${drawn ? "draws" : "never drew"} ${EXAMPLE}` });
+
+    const fontLoaded = await poll(`(async () => {
+      await document.fonts.ready;
+      const faces = [...document.fonts].filter((face) => face.family.replace(/["']/g, "") === "Shawline Mono");
+      return faces.length && faces.every((face) => face.status === "loaded") && document.fonts.check('16px "Shawline Mono"')
+        ? true
+        : null;
+    })()`);
+    if (fontLoaded) {
+      results.push({ passed: true, text: "Shawline Mono is loaded" });
+    } else {
+      const statuses = await evaluate(`[...document.fonts]
+        .filter((face) => face.family.replace(/["']/g, "") === "Shawline Mono")
+        .map((face) => face.status).join(", ") || "no such font face"`);
+      results.push({ passed: false, text: `Shawline Mono is not loaded (${statuses})` });
+    }
+
+    results.push(await checkRun(sessionId, evaluate, poll));
+
+    const found = [...[...failedRequests].map(([url, reason]) => `failed request: ${url} (${reason})`), ...problems];
+    results.unshift(
+      found.length === 0
+        ? { passed: true, text: "no uncaught exception, console error or failed request" }
+        : {
+            passed: false,
+            text: `${found.length} ${found.length === 1 ? "problem" : "problems"} while loading and running:`,
+            details: found,
+          },
+    );
+    return results;
+  } finally {
+    stopListening();
+    await devtools.send("Target.disposeBrowserContext", { browserContextId });
+  }
+}
+
+/** Enables the domains whose events the checks read; a worker has no Page domain. */
+async function watch(sessionId, { page = false } = {}) {
+  const methods = ["Runtime.enable", "Log.enable", "Network.enable", ...(page ? ["Page.enable"] : [])];
+  await Promise.all(methods.map((method) => devtools.send(method, {}, sessionId)));
+}
+
+/** Clicks Run as a pointer would and waits for 42 in Output. */
+async function checkRun(sessionId, evaluate, poll) {
+  const centre = await evaluate(`(() => {
+    const button = document.getElementById("run");
+    if (!button) return null;
+    button.scrollIntoView({ block: "center" });
+    const box = button.getBoundingClientRect();
+    return box.width && box.height ? { x: box.x + box.width / 2, y: box.y + box.height / 2 } : null;
+  })()`);
+  if (!centre) return { passed: false, text: "Run is missing or has no size" };
+  for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
+    await devtools.send(
+      "Input.dispatchMouseEvent",
+      { type, x: centre.x, y: centre.y, button: "left", clickCount: type === "mouseMoved" ? 0 : 1 },
+      sessionId,
+    );
+  }
+  const shown = await poll(`(() => {
+    const lines = document.getElementById("output").textContent.split("\\n").map((line) => line.trim());
+    return lines.includes(${JSON.stringify(EXPECTED_OUTPUT)}) ? true : null;
+  })()`);
+  if (shown) return { passed: true, text: `Run shows ${EXPECTED_OUTPUT} in Output` };
+  const text = await evaluate(`document.getElementById("output").textContent.trim()`);
+  return { passed: false, text: `Run never showed ${EXPECTED_OUTPUT}; Output says: ${JSON.stringify(text)}` };
+}
+
+/** Evaluates `expression` in the page and returns its value, awaiting a promise. */
+async function evaluateIn(sessionId, expression) {
+  const { result, exceptionDetails } = await devtools.send(
+    "Runtime.evaluate",
+    { expression, returnByValue: true, awaitPromise: true },
+    sessionId,
+  );
+  if (exceptionDetails) throw new Error(`the check's own script failed: ${describeException(exceptionDetails)}`);
+  return result.value;
+}
+
+/**
+ * Evaluates `expression` until it is not null or the deadline passes; null
+ * then. It evaluates at least once, so a check after an earlier one spent the
+ * visit's time still reports the page's state rather than a timeout.
+ */
+async function pollUntil(evaluate, expression, deadline) {
+  for (;;) {
+    // Before the page's own scripts run, the elements may not exist yet.
+    const value = await evaluate(`(() => { try { return ${expression}; } catch { return null; } })()`);
+    if (value !== null && value !== undefined) return value;
+    if (Date.now() >= deadline) return null;
+    await delay(POLL_MS);
+  }
+}
+
+function describeException(details) {
+  const where = details.url ? ` at ${details.url}:${details.lineNumber + 1}` : "";
+  return `${details.exception?.description ?? details.text}${where}`;
+}
+
+function describeValue(value) {
+  return value.value ?? value.description ?? value.type;
+}
+
+/**
+ * Closes Chrome, waits for it to exit, and removes its profile and the
+ * server. An interrupt can arrive while the normal exit is already shutting
+ * down, so both share one shutdown.
+ */
+function shutDown() {
+  shuttingDown ??= closeEverything();
+  return shuttingDown;
+}
+
+async function closeEverything() {
+  if (devtools) {
+    const connection = devtools;
+    devtools = null;
+    await Promise.race([connection.send("Browser.close").catch(() => {}), delay(2_000)]);
+  }
+  if (chrome && chrome.exitCode === null && chrome.signalCode === null) {
+    const exited = new Promise((done) => chrome.once("exit", done));
+    if (!(await Promise.race([exited.then(() => true), delay(3_000).then(() => false)]))) {
+      chrome.kill("SIGKILL");
+      await Promise.race([exited, delay(2_000)]);
+    }
+  }
+  chrome = null;
+  if (profile) {
+    rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+    profile = null;
+  }
+  if (server) {
+    server.closeAllConnections();
+    server.close();
+    server = null;
+  }
+}
+
+function delay(milliseconds) {
+  return new Promise((done) => setTimeout(done, milliseconds));
+}
+
+// Runs last: the class above is not hoisted, so it must exist before this.
+try {
+  const base = await resolveBase(target);
+  const chromePath = process.env.CHROME || DEFAULT_CHROME;
+  if (!existsSync(chromePath)) {
+    throw new Error(`no Chrome at ${chromePath}; set CHROME to a Chrome or Chromium binary`);
+  }
+  step = "launching Chrome";
+  devtools = await launchChrome(chromePath);
+  const page = new URL(base);
+  page.hash = EXAMPLE;
+  console.log(`checking ${page.href}`);
+  let failures = 0;
+  let total = 0;
+  for (const viewport of VIEWPORTS) {
+    step = `checking at ${viewport.width} px`;
+    const results = await visit(page.href, viewport);
+    for (const result of results) {
+      total += 1;
+      if (!result.passed) failures += 1;
+      const label = `${viewport.width} px`.padEnd(9);
+      console.log(`${result.passed ? "passed" : "failed"}  ${label}${result.text}`);
+      for (const detail of result.details ?? []) console.log(`${" ".repeat(19)}${detail}`);
+    }
+  }
+  console.log(failures === 0 ? `all ${total} checks passed` : `${failures} of ${total} checks failed`);
+  process.exitCode = failures === 0 ? 0 : 1;
+} catch (error) {
+  // Shutting down closes the browser under the checks; that is not their failure.
+  if (!abandoned) console.error(`failed: ${error.message}`);
+  process.exitCode = 1;
+} finally {
+  clearTimeout(backstop);
+  await shutDown();
+}

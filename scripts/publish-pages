@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Publishes Studio to GitHub Pages (PLAN P12, Hosting): builds the
 # playground from the committed tree, writes the site as one commit on the
-# `gh-pages` branch, and pushes it. Pages serves that branch at
+# `gh-pages` branch, pushes it, waits for Pages to serve it, and checks the
+# live Studio with scripts/check-pages. Pages serves that branch at
 # https://fluffyrabbot.github.io/shawline/.
 #
-#   scripts/publish-pages               build, commit to gh-pages, push
+#   scripts/publish-pages               build, commit to gh-pages, push, check
 #   scripts/publish-pages --dry-run DIR build and write the site into DIR only
 #
 # The branch is written with git's plumbing, so it is never checked out and
@@ -12,6 +13,7 @@
 # (project CLAUDE.md); each commit names the main commit it was built from.
 set -euo pipefail
 
+url="https://fluffyrabbot.github.io/shawline/"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 dry=""
 if [ "${1:-}" = "--dry-run" ]; then
@@ -37,9 +39,22 @@ mkdir -p "$site"
 rsync -a --delete --exclude node/ playground/dist/ "$site/"
 # Served as files, not run through Jekyll.
 touch "$site/.nojekyll"
+assets="$(grep -o 'assets/[0-9a-f]\{12\}' "$site/index.html" | head -1)"
+
+# Pages lets a browser cache the page for ten minutes, so a page of the
+# previous publish may still ask for its own assets: keep them one more round.
+git fetch --quiet origin gh-pages 2>/dev/null || true
+previous=""
+if git rev-parse --verify --quiet refs/remotes/origin/gh-pages >/dev/null; then
+  previous="$(git show refs/remotes/origin/gh-pages:index.html | grep -o 'assets/[0-9a-f]\{12\}' | head -1 || true)"
+fi
+if [ -n "$previous" ] && [ "$previous" != "$assets" ]; then
+  git archive refs/remotes/origin/gh-pages "$previous" | tar -x -C "$site"
+fi
 
 if [ -n "$dry" ]; then
-  echo "publish-pages: site for $head written to $site ($(du -sh "$site" | cut -f1)); nothing committed"
+  echo "publish-pages: site for $head ($assets) written to $site ($(du -sh "$site" | cut -f1)); nothing committed"
+  echo "publish-pages: check it with scripts/check-pages $site"
   exit 0
 fi
 
@@ -49,13 +64,24 @@ rm -f "$index"
 tree="$(cd "$site" && export GIT_DIR="$root/.git" GIT_WORK_TREE="$site" GIT_INDEX_FILE="$index" &&
   git add -A -f . && git write-tree)"
 rm -f "$index"
-git fetch --quiet origin gh-pages 2>/dev/null || true
 parent=()
 if git rev-parse --verify --quiet refs/remotes/origin/gh-pages >/dev/null; then
   parent=(-p refs/remotes/origin/gh-pages)
 fi
-commit="$(git commit-tree "$tree" ${parent[@]+"${parent[@]}"} -m "Studio built from $head")"
+commit="$(git commit-tree "$tree" ${parent[@]+"${parent[@]}"} -m "Studio built from $head ($assets)")"
 git update-ref refs/heads/gh-pages "$commit"
 git push --quiet origin refs/heads/gh-pages:refs/heads/gh-pages
 rm -rf "$site"
 echo "publish-pages: Studio built from $head pushed to gh-pages ($(git rev-parse --short "$commit"))"
+
+# Pages takes a minute or so to deploy a push.
+deadline=$((SECONDS + 600))
+until curl -fsS "$url" 2>/dev/null | grep -q "$assets/"; do
+  if [ "$SECONDS" -ge "$deadline" ]; then
+    echo "publish-pages: $url still does not serve $assets after ten minutes" >&2
+    exit 1
+  fi
+  sleep 10
+done
+echo "publish-pages: $url serves $assets"
+scripts/check-pages "$url"
