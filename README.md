@@ -74,7 +74,7 @@ Open <http://localhost:8000>. The tour starts on a first visit and can be reopen
 cargo run --bin shawline -- run corpus/08-factorial.shaw
 ```
 
-`shawline --help` lists the commands: `check`, `run`, `fmt`, `render`, `diagram`, `ast` and `asm`.
+`shawline --help` lists the commands: `check`, `run`, `fmt`, `render`, `poster`, `link`, `diagram`, `ast` and `asm`. `shawline link <file>` prints a link that opens the sheet in Studio, and `shawline poster <file>` prints it as an SVG poster on A4, A3 or Letter paper.
 
 `examples/` holds longer sheets outside the corpus. [gray-code.shaw](examples/gray-code.shaw) builds the reflected binary Gray code: `·𐑒𐑪𐑐𐑦` (copy) prefixes «0» to the shorter code, keeping its order, `·𐑥𐑦𐑮𐑼` (mirror) prefixes «1» to the reversed shorter code, and `·𐑕𐑐𐑧𐑤` (spell) joins each code's letters into one word with `𐑡`.
 

@@ -7,7 +7,7 @@ A dataflow programming language whose source is a drawing: Shavian-alphabet word
 - `cargo test --workspace`: unit tests plus the corpus oracle
 - `cargo test -p shawline-corpus`: the corpus oracle and the formatter property test
 - `SHAWLINE_BLESS=<stage>[,…] cargo test -p shawline-corpus`: rewrite expectations (lead only)
-- `cargo run --bin shawline -- check|run|fmt|render [--dark]|diagram|ast <file.shaw>`
+- `cargo run --bin shawline -- check|run|fmt|render [--dark]|poster [--dark] [--paper a4|a3|letter]|link|diagram|ast <file.shaw>`
 - `cargo run -p shawline-font --example build -- <out.ttf>`: build Shawline Mono
 - `cargo clippy --workspace --all-targets`
 - `scripts/capped [--mem MB] [--time S] -- <command>`: run a command under a memory and time cap

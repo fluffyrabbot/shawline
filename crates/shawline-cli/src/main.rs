@@ -6,7 +6,10 @@ use std::{env, fs, io};
 
 use shawline_doc::Doc;
 use shawline_grid::Diagnostic;
-use shawline_render::Theme;
+use shawline_render::{Paper, Poster, Theme};
+
+/// Where Studio is published (PLAN P12, Hosting): a link opens there.
+const STUDIO_URL: &str = "https://fluffyrabbot.github.io/shawline/";
 
 const HELP: &str = "Shawline, ·𐑖𐑷𐑤𐑲𐑯 (shawlien): a dataflow language you draw.
 
@@ -21,6 +24,11 @@ commands:
             home; --write: rewrite the file in place)
   render    print an SVG drawing with each word's reading in a strip under
             its row (--dark: the dark theme)
+  poster    print the drawing as an SVG poster on a paper page, titled with
+            its definitions' names (--paper a4, a3 or letter, A4 if not
+            given; --dark: the dark theme)
+  link      print a link that opens the sheet's text in Studio, exactly as
+            the file holds it
   diagram   print the recognized diagram
   ast       print the syntax tree
   asm       print the compiled bytecode as .shawasm
@@ -33,7 +41,10 @@ Messages follow each Shavian word with its reading, how it sounds, as in
 ·𐑥𐑱𐑯 (mayn). The language is described in docs/SPEC.md.
 ";
 
-const COMMANDS: [&str; 7] = ["check", "run", "fmt", "render", "diagram", "ast", "asm"];
+const COMMANDS: [&str; 9] = ["check", "run", "fmt", "render", "poster", "link", "diagram", "ast", "asm"];
+
+/// The flags that take a value, as `--paper a3`.
+const VALUED: [&str; 1] = ["--paper"];
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -41,22 +52,46 @@ fn main() -> ExitCode {
         print!("{HELP}");
         return ExitCode::SUCCESS;
     }
-    let (flags, rest): (Vec<&String>, Vec<&String>) = args.iter().partition(|a| a.starts_with("--"));
-    let flag = |name: &str| flags.iter().any(|f| *f == name);
+    let mut flags: Vec<&str> = Vec::new();
+    let mut values: Vec<(&str, &str)> = Vec::new();
+    let mut rest: Vec<&str> = Vec::new();
+    let mut words = args.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        if VALUED.contains(&word) {
+            let Some(value) = words.next() else {
+                return usage(&format!("`{word}` needs a value"));
+            };
+            values.push((word, value));
+        } else if word.starts_with("--") {
+            flags.push(word);
+        } else {
+            rest.push(word);
+        }
+    }
+    let flag = |name: &str| flags.contains(&name);
     let [command, path] = rest.as_slice() else {
         return usage("expected a command and one file");
     };
-    if !COMMANDS.contains(&command.as_str()) {
+    if !COMMANDS.contains(command) {
         return usage(&format!("unknown command `{command}`"));
     }
-    let allowed: &[&str] = match command.as_str() {
+    let allowed: &[&str] = match *command {
         "fmt" => &["--write", "--fix", "--plain"],
         "render" => &["--dark", "--plain"],
+        "poster" => &["--dark", "--plain", "--paper"],
+        "link" => &[],
         _ => &["--plain"],
     };
-    if let Some(unknown) = flags.iter().find(|f| !allowed.contains(&f.as_str())) {
+    let mut given = flags.iter().copied().chain(values.iter().map(|(name, _)| *name));
+    if let Some(unknown) = given.find(|f| !allowed.contains(f)) {
         return usage(&format!("`{command}` takes no flag `{unknown}`"));
     }
+    let paper = match values.iter().find(|(name, _)| *name == "--paper").map(|(_, value)| *value) {
+        None | Some("a4") => Paper::A4,
+        Some("a3") => Paper::A3,
+        Some("letter") => Paper::Letter,
+        Some(other) => return usage(&format!("`--paper` is a4, a3 or letter, not `{other}`")),
+    };
     let src = match fs::read_to_string(path) {
         Ok(src) => src,
         Err(e) => {
@@ -64,6 +99,12 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // A link carries the text byte for byte, errors included (SPEC §17),
+    // so it needs nothing from the grid.
+    if *command == "link" {
+        println!("{STUDIO_URL}#{}", shawline_share::encode(&src));
+        return ExitCode::SUCCESS;
+    }
     let plain = flag("--plain");
     let message = |m: &str| if plain { m.to_owned() } else { shawline_word::annotate(m) };
     // Split once, not per diagnostic: a broken sheet can report thousands.
@@ -83,7 +124,7 @@ fn main() -> ExitCode {
         Err(errors) => return report_all(errors),
     };
 
-    match command.as_str() {
+    match *command {
         "fmt" => {
             // On the grid, formatting always succeeds.
             let text = if flag("--fix") { doc.fixed() } else { doc.formatted() }.unwrap_or_default();
@@ -110,8 +151,18 @@ fn main() -> ExitCode {
             };
             print!("{svg}");
         }
+        "poster" => {
+            let (grid, diagram, sheet) = match doc.analysis() {
+                Ok(analysis) => analysis,
+                Err(errors) => return report_all(errors),
+            };
+            let layout = (!plain).then(|| shawline_render::glosses(grid, diagram, sheet));
+            let theme = if flag("--dark") { Theme::DARK } else { Theme::LIGHT };
+            let poster = Poster { theme, paper, names: doc.definition_names() };
+            print!("{}", shawline_render::poster(grid, diagram, layout.as_ref(), &poster));
+        }
         _ => {
-            match command.as_str() {
+            match *command {
                 "diagram" => print!("{}", doc.diagram().expect("on the grid")),
                 "ast" => print!("{}", doc.sheet().expect("on the grid")),
                 _ => {}
@@ -121,10 +172,10 @@ fn main() -> ExitCode {
             let Some(module) = doc.module() else {
                 return ExitCode::FAILURE;
             };
-            if command.as_str() == "asm" {
+            if *command == "asm" {
                 print!("{}", shawline_vm::disassemble(module));
             }
-            if command.as_str() == "run" {
+            if *command == "run" {
                 match shawline_vm::run(module) {
                     Ok(values) => values.iter().for_each(|v| println!("{v}")),
                     Err(e) => {
