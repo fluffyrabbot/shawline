@@ -4,9 +4,13 @@
 import init, {
   Doc, table, apply as applyEdit, cell_of_offset, offset_of_cell,
   Transliterator, annotate, reading, keys as keysOf, panic_message, port_names,
+  encode as encodeLink, decode as decodeLink, link_text_limit, legible_cell_mm,
 } from "./pkg/shawline_wasm.js";
 import { Tour, TOUR_EXAMPLE } from "./tour.js";
-import { Store, TOUR_SLOT } from "./drafts.js";
+import { Store, TOUR_SLOT, isYours, sheetLabel } from "./drafts.js";
+import { Gallery } from "./gallery.js";
+import { admitLink, linkTo, copiedNote, tooLongToShare, openedNote } from "./links.js";
+import { PosterDialog, PAPERS } from "./poster.js";
 import { Docs } from "./docs.js";
 import { Flight } from "./flight.js";
 import { Layer } from "./layer.js";
@@ -41,6 +45,7 @@ const runState = $("run-state");
 const drawingHead = runState.parentElement;
 const runFoot = $("run-foot");
 const resetButton = $("reset");
+const removeSheetButton = $("remove-sheet");
 const tour = new Tour($("tour"), () => showOverlays(), (text) => layer.message(text));
 const RUN_LIMIT_MS = 10_000;
 /** Wide enough for the panes side by side, each scrolling inside itself and
@@ -299,6 +304,14 @@ function refresh() {
   showProblems();
   showDrawing();
   scheduleTrace();
+  if (isYours(slot)) {
+    yoursTextLabels.set(slot, sheetLabel(doc().definition_names(), reading));
+    // Renaming one sheet can number, or stop numbering, another.
+    for (const [name, label] of yoursLabels()) {
+      const option = optionOf(name);
+      if (option) option.textContent = label;
+    }
+  }
   if (marked) store.unmarkDrawing();
 }
 
@@ -2300,10 +2313,18 @@ editor.addEventListener("keydown", (e) => {
 // Format, theme, examples.
 
 let noteTimer;
+/** Characters past which a note takes a row of its own. */
+const LONG_NOTE = 60;
 function note(text) {
-  $("note").textContent = text;
+  const shown = $("note");
+  shown.textContent = text;
+  shown.classList.toggle("long", text.length > LONG_NOTE);
   clearTimeout(noteTimer);
-  noteTimer = setTimeout(() => ($("note").textContent = ""), 2500);
+  // Long enough to read: a refusal says its cause and a next step.
+  noteTimer = setTimeout(() => {
+    shown.textContent = "";
+    shown.classList.remove("long");
+  }, Math.max(2500, text.length * 60));
 }
 
 $("format").addEventListener("click", () => {
@@ -2330,20 +2351,95 @@ function label(name) {
   return `${number ? `${number} · ` : ""}${rest.replace(/-ascii$/, " (ASCII)").replaceAll("-", " ")}`;
 }
 
-// The editor holds one slot at a time: an example's draft, or the tour's
-// (drafts.js). Every keystroke saves into it, and opening a slot replaces
-// the text as one undoable edit, so nothing typed is ever lost: it is in
-// its slot's draft, and an undo brings it back.
+// The editor holds one slot at a time: an example's draft, the tour's, or
+// a sheet of yours (drafts.js). Every keystroke saves into it, and opening a
+// slot replaces the text as one undoable edit, so nothing typed is ever
+// lost: it is in its slot's draft, and an undo brings it back. Removing a
+// sheet of yours is the one thing that can't be undone, so it asks first.
 
 let slot = null;
 const originals = new Map();
 /** Each slot opening, so an undo past one returns to the slot it left. */
 const opened = [];
 let opening = 0;
+/** The examples in the picker's order (examples/index.json), and whether they loaded. */
+let names = [];
+let listed = true;
+/** The picker's value for New sheet, which is no slot. */
+const NEW_SHEET = "new-sheet";
 
 const baseOf = (name) => (name === TOUR_SLOT ? TOUR_EXAMPLE : name);
-const optionLabel = (name, edited) =>
-  `${name === TOUR_SLOT ? `Tour · ${label(TOUR_EXAMPLE)}` : label(name)}${edited ? " · edited" : ""}`;
+const known = (name) => names.includes(name) || store.yours().includes(name);
+const optionOf = (name) => [...examples.options].find((o) => o.value === name);
+
+/** A slot as the picker and the gallery name it. */
+function slotLabel(name, edited = false) {
+  if (isYours(name)) return yoursLabels().get(name) ?? yoursLabel(store.draft(name) ?? "");
+  return `${name === TOUR_SLOT ? `Tour · ${label(TOUR_EXAMPLE)}` : label(name)}${edited ? " · edited" : ""}`;
+}
+
+/** Each sheet of yours's label as its text gives it, kept so relabelling parses nothing. */
+const yoursTextLabels = new Map();
+
+/**
+ * Your sheets' labels in list order. A label two sheets share (the same
+ * link opened, changed and shared again; two New sheets) is numbered from
+ * the second, "· 2", so the picker tells them apart.
+ */
+function yoursLabels() {
+  const seen = new Map();
+  return new Map(store.yours().map((name) => {
+    if (!yoursTextLabels.has(name)) {
+      yoursTextLabels.set(name, yoursLabel(name === slot ? editor.value : store.draft(name) ?? ""));
+    }
+    const base = yoursTextLabels.get(name);
+    const count = (seen.get(base) ?? 0) + 1;
+    seen.set(base, count);
+    return [name, count === 1 ? base : `${base} · ${count}`];
+  }));
+}
+
+/** A sheet of yours named by its text (`sheetLabel`). */
+function yoursLabel(text) {
+  if (text === editor.value) return sheetLabel(doc().definition_names(), reading);
+  const read = new Doc(text);
+  try {
+    return sheetLabel(read.definition_names(), reading);
+  } finally {
+    read.free();
+  }
+}
+
+/**
+ * Fills the picker: the examples, then your sheets under Yours with New
+ * sheet last. The tour's slot is there too, hidden, to name it while open.
+ */
+function listSheets() {
+  const open = slot ?? store.get("example");
+  const examplesGroup = document.createElement("optgroup");
+  examplesGroup.label = "Examples";
+  examplesGroup.append(...names.map((name) => new Option(slotLabel(name, store.draft(name) !== null), name)));
+  if (!listed) {
+    // The picker still names what is open, and says why it holds nothing else.
+    const failed = new Option("Examples didn’t load", "");
+    failed.disabled = true;
+    examplesGroup.append(failed);
+    if (open && open !== TOUR_SLOT && !isYours(open)) {
+      examplesGroup.append(new Option(slotLabel(open, store.draft(open) !== null), open));
+    }
+  }
+  const yoursGroup = document.createElement("optgroup");
+  yoursGroup.label = "Yours";
+  // Read afresh: a draft can change while its sheet isn't open (one set
+  // aside, then restored).
+  yoursTextLabels.clear();
+  const labels = yoursLabels();
+  yoursGroup.append(...store.yours().map((name) => new Option(labels.get(name), name)), new Option("New sheet", NEW_SHEET));
+  const tourOption = new Option(slotLabel(TOUR_SLOT), TOUR_SLOT);
+  tourOption.hidden = true;
+  examples.replaceChildren(examplesGroup, yoursGroup, tourOption);
+  if (slot !== null) examples.value = slot;
+}
 
 async function fetchOk(url, as = "text") {
   const r = await fetch(url);
@@ -2367,14 +2463,20 @@ function saveDraft() {
   showEdited();
 }
 
-/** Shows whether the slot differs from its original, by the picker. */
+/**
+ * Shows whether the slot differs from its original, by the picker, and
+ * offers Reset for an edited example or Remove sheet for a sheet of yours.
+ * A sheet of yours is named by `refresh` instead, from the revision it reads.
+ */
 function showEdited() {
+  const yours = isYours(slot);
   const base = slot && baseOf(slot);
-  const edited = Boolean(slot) &&
+  const edited = Boolean(slot) && !yours &&
     (originals.has(base) ? editor.value !== originals.get(base) : store.draft(slot) !== null);
   resetButton.hidden = !edited;
-  const option = [...examples.options].find((o) => o.value === slot);
-  if (option) option.textContent = optionLabel(slot, edited);
+  removeSheetButton.hidden = !yours;
+  const option = !yours && optionOf(slot);
+  if (option) option.textContent = slotLabel(slot, edited);
 }
 
 /**
@@ -2391,19 +2493,27 @@ function enter(next) {
   slot = next;
   store.set("example", next);
   examples.value = next;
-  // The tour has no link of its own: a reload returns to it by `example`.
-  history.replaceState(null, "", next === TOUR_SLOT ? location.pathname + location.search : `#${next}`);
+  nameSlot();
   showEdited();
+}
+
+/** Puts the open slot's name in the address, so a reload returns to it. */
+function nameSlot() {
+  // The tour has no address of its own: a reload returns to it by `example`.
+  history.replaceState(null, "", slot === TOUR_SLOT ? location.pathname + location.search : `#${slot}`);
 }
 
 /**
  * Opens a slot: its draft, or with `fresh` (or no draft) its example's
- * original. `initial` is the page's first text, which has nothing to undo
- * to. False when the text couldn't be loaded; then nothing changes.
+ * original. A sheet of yours has no original, and opens empty without a
+ * draft. `initial` sets the text with no undo step: the page's first text,
+ * or the one after a sheet is removed. False when the text couldn't be
+ * loaded; then nothing changes.
  */
 async function openSlot(next, { fresh = false, initial = false } = {}) {
   const gen = ++opening;
-  const original = await originalOf(baseOf(next)).catch(() => undefined);
+  const yours = isYours(next);
+  const original = yours ? "" : await originalOf(baseOf(next)).catch(() => undefined);
   if (gen !== opening) return false;
   const draft = fresh ? null : store.draft(next);
   const text = draft ?? original;
@@ -2429,7 +2539,7 @@ async function openSlot(next, { fresh = false, initial = false } = {}) {
     // Arrowing through the picker must keep working.
     if (back && back !== document.body) back.focus({ preventScroll: true, focusVisible: ring });
   }
-  if (draft !== null) note("Your draft is back. Reset loads the original.");
+  if (draft !== null && !yours) note("Your draft is back. Reset loads the original.");
   return true;
 }
 
@@ -2455,7 +2565,42 @@ editor.addEventListener("input", (e) => {
   changed();
 });
 
-examples.addEventListener("change", () => openSlot(examples.value));
+examples.addEventListener("change", () => (examples.value === NEW_SHEET ? newSheet() : openSlot(examples.value)));
+
+async function newSheet() {
+  const made = store.newSheet();
+  if (made === null) {
+    examples.value = slot ?? "";
+    note("Couldn’t make a sheet: browser storage is full or off.");
+    return;
+  }
+  listSheets();
+  if (await openSlot(made)) note("New sheet, listed under Yours.");
+}
+
+const removeDialog = $("remove-dialog");
+removeSheetButton.addEventListener("click", () => {
+  $("remove-question").textContent = `Remove ${slotLabel(slot)}? Its text can’t be brought back.`;
+  removeDialog.returnValue = "";
+  removeDialog.showModal();
+});
+removeDialog.addEventListener("close", async () => {
+  if (removeDialog.returnValue !== "remove" || !isYours(slot)) return;
+  const gone = slot;
+  const named = slotLabel(gone);
+  // Opened first, so nothing typed meanwhile saves into the removed sheet.
+  if (!(await openSlot(names[0] ?? TOUR_EXAMPLE, { initial: true }))) return;
+  if (!store.removeSheet(gone)) {
+    note("Couldn’t remove the sheet: browser storage refused.");
+    return;
+  }
+  for (let i = opened.length - 1; i >= 0; i--) {
+    if (opened[i].from.slot === gone || opened[i].to.slot === gone) opened.splice(i, 1);
+  }
+  listSheets();
+  examples.focus();
+  note(`Removed ${named}.`);
+});
 
 resetButton.addEventListener("click", async () => {
   if (!(await openSlot(slot, { fresh: true }))) return;
@@ -2463,11 +2608,71 @@ resetButton.addEventListener("click", async () => {
   note("Original loaded. Undo brings your edits back.");
 });
 
+// Links (links.js). Share copies one for the open sheet, whatever it is;
+// an address holding one opens its text as a sheet of yours. The address
+// bar names the open slot either way, so a reload reopens the sheet.
+
+$("share").addEventListener("click", async () => {
+  const text = editor.value;
+  const limit = link_text_limit();
+  if (new TextEncoder().encode(text).length > limit) return note(tooLongToShare(limit));
+  const link = linkTo(location, encodeLink(text));
+  try {
+    await navigator.clipboard.writeText(link);
+  } catch {
+    // Refused, or no clipboard here at all: the link is still what is shared.
+    $("share-why").textContent =
+      `The browser didn’t allow copying to the clipboard, so the link wasn’t copied. It is ${link.length.toLocaleString("en-US")} characters long.`;
+    const field = $("share-link");
+    field.value = link;
+    $("share-dialog").showModal();
+    field.focus();
+    field.select();
+    return;
+  }
+  note(copiedNote(link));
+});
+
+/**
+ * Opens the address `name` (without its `#`) if it holds a link: its
+ * sheet of yours, made the first time and reopened with its edits after.
+ * A link that can't be read opens nothing and says why; the open sheet
+ * stays, and so does its name in the address. False when `name` isn't a
+ * link but a slot's name.
+ */
+async function openLink(name) {
+  const link = await admitLink(store, name, decodeLink);
+  if (link === null) return false;
+  if (link.refused) {
+    // Before the first slot opens there is no name to put back.
+    if (slot !== null) nameSlot();
+    note(link.refused);
+    return true;
+  }
+  listSheets();
+  if (link.slot === slot) nameSlot();
+  else if (!(await openSlot(link.slot))) return true;
+  note(openedNote(link.added));
+  return true;
+}
+
 async function startTour(initial = false) {
   if (await openSlot(TOUR_SLOT, { fresh: true, initial })) tour.start(current());
 }
 
 $("tour-start").addEventListener("click", () => startTour());
+
+/** The gallery (gallery.js), made once the wasm package has loaded. */
+let gallery;
+/** gallery.json's entries, fetched when the gallery first opens. */
+let galleryEntries = null;
+$("gallery-open").addEventListener("click", () => gallery?.show());
+$("gallery-close").addEventListener("click", () => $("gallery").close());
+
+/** The Poster dialog (poster.js), made once the wasm package has loaded. */
+let poster;
+$("poster-open").addEventListener("click", () => poster?.show());
+$("poster-close").addEventListener("click", () => $("poster").close());
 
 async function main() {
   try {
@@ -2481,6 +2686,7 @@ async function main() {
     $("note").textContent = "Didn’t load.";
     runButton.disabled = true;
     $("format").disabled = true;
+    for (const id of ["gallery-open", "share", "poster-open"]) $(id).disabled = true;
     console.error(e);
     return;
   }
@@ -2568,8 +2774,6 @@ async function main() {
   runState.addEventListener("focusout", () => setTimeout(placeRunState));
   runner.warm();
 
-  let names = [];
-  let listed = true;
   try {
     names = await fetchOk(asset("examples/index.json"), "json");
   } catch {
@@ -2578,33 +2782,71 @@ async function main() {
   store.migrate(names);
   const stopped = store.setAsideStopped();
   const last = store.get("example");
-  const options = names.map((name) => new Option(optionLabel(name, store.draft(name) !== null), name));
-  if (!listed) {
-    // The picker still names what is open, and says why it holds nothing else.
-    const failed = new Option("Examples didn’t load", "");
-    failed.disabled = true;
-    options.push(failed);
-    if (last && last !== TOUR_SLOT) options.push(new Option(optionLabel(last, store.draft(last) !== null), last));
-  }
-  // The tour's slot is in the picker only to name it while it's open.
-  const tourOption = new Option(optionLabel(TOUR_SLOT, false), TOUR_SLOT);
-  tourOption.hidden = true;
-  examples.replaceChildren(...options, tourOption);
-  addEventListener("hashchange", () => {
+  listSheets();
+  addEventListener("hashchange", async () => {
     const name = location.hash.slice(1);
-    if (names.includes(name) && name !== slot) openSlot(name);
+    if (!(await openLink(name)) && name !== slot && known(name)) openSlot(name);
   });
+  gallery = new Gallery({
+    dialog: $("gallery"),
+    list: $("gallery-cards"),
+    status: $("gallery-note"),
+    entries: () => (galleryEntries ??= fetchOk(asset("gallery.json"), "json").catch((e) => {
+      galleryEntries = null;
+      throw e;
+    })),
+    text: originalOf,
+    draw: (text) => {
+      const read = new Doc(text);
+      try {
+        return read.render(document.documentElement.dataset.theme === "dark", readings.checked);
+      } finally {
+        read.free();
+      }
+    },
+    label: (name) => slotLabel(name, store.draft(name) !== null),
+    open: (name) => openSlot(name),
+  });
+  const papers = [...document.querySelectorAll('#poster input[name="paper"]')];
+  poster = new PosterDialog({
+    dialog: $("poster"),
+    papers,
+    preview: $("poster-preview"),
+    status: $("poster-note"),
+    download: $("poster-download"),
+    print: $("poster-print"),
+    make: (paper) => {
+      const dark = document.documentElement.dataset.theme === "dark";
+      const gloss = readings.checked;
+      const svg = doc().poster(paper, dark, gloss);
+      if (svg === undefined) return undefined;
+      return { svg, cell: doc().poster_cell_mm(paper, gloss), a3: doc().poster_cell_mm("a3", gloss) };
+    },
+    legible: legible_cell_mm(),
+    slot: () => slot,
+    chose: (paper) => store.set("paper", paper),
+  });
+  const paper = store.get("paper");
+  if (PAPERS.some(([id]) => id === paper)) poster.paper = paper;
 
-  // A link opens its example, with the draft if there is one; otherwise
-  // the slot open last time. A first visit starts the tour.
-  const linked = names.find((n) => `#${n}` === location.hash);
-  if (linked) await openSlot(linked, { initial: true });
-  else if (last === TOUR_SLOT || names.includes(last) || (last && store.draft(last) !== null)) {
+  // An address opens its link's sheet, its example, with the draft if there
+  // is one, or its sheet of yours; otherwise the slot open last time. A
+  // first visit starts the tour. A link that can't be read leaves the
+  // address to the slot that opens instead, and says why once it has.
+  const linked = location.hash.slice(1);
+  const link = await admitLink(store, linked, decodeLink);
+  if (link?.slot) {
+    listSheets();
+    await openSlot(link.slot, { initial: true });
+  } else if (link === null && known(linked)) await openSlot(linked, { initial: true });
+  else if (last === TOUR_SLOT || known(last) || (last && store.draft(last) !== null)) {
     await openSlot(last, { initial: true });
   } else {
     await startTour(true);
   }
   if (!listed) note("Couldn’t load the list of examples.");
+  if (link?.slot) note(openedNote(link.added));
+  if (link?.refused) note(link.refused);
   if (stopped !== null) offerStopped(stopped);
 }
 
@@ -2623,7 +2865,9 @@ function offerStopped(stopped) {
   const download = el("a", "", "download it");
   download.href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
   download.download = `${baseOf(stopped)}.shaw`;
-  say(`The page stopped while drawing your draft of ${label(baseOf(stopped))}, so the original is open. `);
+  say(isYours(stopped)
+    ? `The page stopped while drawing your sheet ${yoursLabel(text)}, so it opened empty. `
+    : `The page stopped while drawing your draft of ${label(baseOf(stopped))}, so the original is open. `);
   output.append(open, " or ", download, ".");
 }
 
