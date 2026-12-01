@@ -1363,3 +1363,47 @@ The other findings, which are rendering's re-parse, `box_kind`, the formatter's 
   - At 1,024 px: the gallery opened and moved by keyboard; New sheet made a sheet that kept its label across a reload; Remove sheet's confirmation focused Keep, and confirming it removed the sheet and its draft and opened `01-hello` with "Removed Untitled sheet." No control went past the right edge.
   - At 320 px: the page stayed 320 px wide with Remove sheet showing. The gallery's 21 cards and the confirmation fit the width, and removal worked the same way.
 - **The published Studio** (`gh-pages` `5f5f86d`, built from `e7b6498`, `assets/1d1a7f79f578/` beside `assets/9a2218df0e63/`) passed all 10 `check-pages` checks live.
+
+### P12 wave 2: Studio shares ✅
+
+**How:** one agent, W2, in its own worktree, owning `shawline-wasm` and `playground/`. The lead fast-forwarded its two commits onto `main`, fixed one fault found in the browser, and published.
+
+- **wasm** (`606df86`):
+  - New exports: `encode`, `decode`, `link_text_limit`, `legible_cell_mm`, `Doc.poster(paper, dark, gloss)` and `Doc.poster_cell_mm(paper, gloss)`, built from `Doc::analysis()` and the binding's cached gloss layout.
+  - `decode` returns `{ ok, text }`, or `{ ok: false, kind, message }` with `version` for an unknown one. The `kind` names match the fixtures' file names.
+  - `Doc.poster("a4", false, true)` gives the blessed `poster.svg` files exactly.
+  - The wasm grew from 871,595 to 915,541 bytes, mostly for DEFLATE.
+- **Studio** (`1d03189`): `links.js`, `poster.js` and `Store.addSheet`, with Share and Poster beside Remove sheet in the header.
+  - **Share:** copies the open sheet's link and says how many characters long it is. If the clipboard refuses, a dialog shows the link selected under "Copy it from here".
+  - **Opening a link:** at load or on `hashchange`, the text becomes `yours-` plus the first 16 hex digits of its SHA-256. A second opening finds the sheet and keeps its text. `replaceState` then names the slot in the address.
+  - **A link that can't be read:** the note shows `LinkError`'s message. Nothing opens, and storage is unchanged.
+  - **The Poster dialog:**
+    - It offers A4, A3 or Letter, and remembers the choice.
+    - It previews the poster in Studio's theme and Readings setting.
+    - Below 2 mm per cell it warns, and gives the size on A3.
+    - Download SVG saves `<slot>.poster.svg`. Print prints from a hidden frame holding only the SVG under a matching `@page`.
+    - A sheet with grid errors gets an explanation and disabled controls.
+  - **Node checks** (129, up from 120): every `corpus/links/` fixture opens byte for byte or is refused with its kind, leaving storage unchanged. The same link twice gives one sheet that keeps its edits, a link sheet can be removed, and the poster's page size and print page are checked.
+  - **Where W2 departed from the brief:**
+    - `build.sh` copies the two new scripts.
+    - Share refuses a sheet over 1 MiB rather than make a link that can't open.
+    - A page without `crypto.subtle` refuses a link with its own message. Browsers provide it only on https or localhost.
+    - A note over 60 characters takes its own row in the Text pane's header and stays up longer.
+    - `.gallery-head` became `.dialog-head`, shared with the Poster dialog.
+- **Fixed by the lead** (`273d5f2`):
+  - Opening a link, changing the sheet and sharing it again gave two sheets the picker labelled alike, as two New sheets already were. A label two sheets share is now numbered from the second ("· 2"), from labels kept per sheet, so relabelling while typing parses nothing.
+  - A reopened link's note said "with your edits" when there were none. It now says the sheet "opened as you left it".
+
+**Gate:**
+- **Workspace tests:** 455 pass. Clippy is clean on host and on `wasm32-unknown-unknown`.
+- **The playground** passes all 129 Node checks. `check-pages` passed all 10 checks against the local build.
+- **In the browser pane at 1,024 px:**
+  - **A CLI link** (`shawline link corpus/11-even-odd.shaw`, 448 characters) opened by `hashchange` as `#yours-6bfde27592d243a9`, its text byte for byte, and that id matched a SHA-256 taken in the page.
+  - **Reopening:** opening the link again, by `hashchange` and by a full load after an edit, kept the edit and said so.
+  - **Refusals:** `#v2.AwA`, `#v1.AwA=` and `#v1.@@` each showed their message, left storage unchanged, and put the open sheet's name back in the address.
+  - **Share:** the pane refused the clipboard, so the fallback dialog showed the 498-character link selected. With the clipboard allowed, the note said "Copied the link: 498 characters.", and that link opened as a second sheet with the edited text.
+  - **Poster:** on that sheet, A4 warned of 1.4 mm letters and named 2.2 mm on A3. A3 cleared the warning and was remembered. Download named `yours-b6dfd2c1ef3759c5.poster.svg`, intercepted rather than saved. The print page's rule was `@page { size: 297mm 420mm; margin: 0 }`. A sheet with grid errors got the explanation, with every control disabled and focus on Close.
+  - **Labels:** after the fix, the two sheets read "·𐑰𐑝𐑩𐑯 eevən" and "·𐑰𐑝𐑩𐑯 eevən · 2". Renaming the second's definition relabelled it as typed, and undo numbered it again.
+- **At 320 px:** nothing went past the right edge: the page, a long note, the Share dialog and the Poster dialog. The A3 preview kept the paper's shape (278 × 392 px). There were no console errors.
+- **The published Studio** (`gh-pages` `45c91ae`, built from `273d5f2`, `assets/ce2a20b32b3b/` beside `assets/1d1a7f79f578/`) passed all 10 `check-pages` checks live. In the browser pane, the CLI's own link (`https://fluffyrabbot.github.io/shawline/#v1.…`) opened there as `#yours-6bfde27592d243a9`, the id it had locally, with `11-even-odd`'s text byte for byte. Its Poster dialog warned of 1.5 mm letters on A4.
+- **Not checked:** Print's own dialog, which the pane can't drive, and a real clipboard outside the pane.

@@ -141,16 +141,16 @@ Done = tests + clippy green for your crate, committed on your branch, ≤200-wor
 
 ## Where it stands (2026-11-30)
 
-P0 to P11 are finished, P10 included: it closed on the lead's gate record, and the user's by-hand pass moved to P12's gate. P12.0, the front door, is finished too: licenses, a README that draws its sheet, Studio fitted to the window and published at <https://fluffyrabbot.github.io/shawline/>. Every finished phase, with its decisions and gate record, is in [HISTORY.md](HISTORY.md); "Consolidation after P11" records how this plan's direction was chosen, and the last entry is P12's wave 1.
+P0 to P11 are finished, P10 included: it closed on the lead's gate record, and the user's by-hand pass moved to P12's gate. P12.0, the front door, is finished too: licenses, a README that draws its sheet, Studio fitted to the window and published at <https://fluffyrabbot.github.io/shawline/>. Every finished phase, with its decisions and gate record, is in [HISTORY.md](HISTORY.md); "Consolidation after P11" records how this plan's direction was chosen, and the last entry is P12's wave 2.
 
 - **The language** works end to end: recognition, checking, the VM, the formatter, the SVG renderer, Shawline Mono, the language server and the VS Code extension, which also runs in untrusted folders. `𐑗` chop and `𐑡` join are the first mirror pair added since v1.
 - **Studio**'s edits rebuild every valid corpus program from an empty sheet (`studio_build`), and the whole language can be drawn by mouse, keyboard or finger. Studio makes room on request, places constants and switches, extracts definitions, and offers a repair for each of the 18 codes that has one.
-- **Sharing, wave 1:** links encode and decode (`shawline-share`, and `shawline link` in the CLI), posters draw (`shawline poster`, two blessed in `corpus/`), and Studio has your sheets and the gallery. Wave 2 brings them into Studio: Share, opening links, and the Poster dialog.
-- **Checks on `e7b6498`:** 455 workspace tests pass, `tests/links.rs` included. Clippy is clean on host and wasm, and the playground passes its 120 Node checks.
+- **Sharing:** links encode and decode (`shawline-share`, and `shawline link` in the CLI), posters draw (`shawline poster`, two blessed in `corpus/`), and Studio has your sheets, the gallery, Share, opening links, and the Poster dialog, all published. P12's gate waits on the user's pass (below).
+- **Checks on `273d5f2`:** 455 workspace tests pass. Clippy is clean on host and wasm, and the playground passes its 129 Node checks.
 - **Repository:** `main`, level with `origin/main`, and `gh-pages`, which only `scripts/publish-pages` writes. No other branches or worktrees.
 
 ```
-P0–P11 ✅ ─► P12.0 Front door ✅ ─► P12 Sharing (wave 1 ✅; wave 2 next) ─► P13 the toy layer
+P0–P11 ✅ ─► P12.0 Front door ✅ ─► P12 Sharing (waves 1 and 2 ✅; the user's pass next) ─► P13 the toy layer
 ```
 
 ## Next
@@ -203,10 +203,10 @@ P0–P11 ✅ ─► P12.0 Front door ✅ ─► P12 Sharing (wave 1 ✅; wave 2 
 
 **Wave 1 gate** ✅ (lead): merge; `shawline link` and `shawline poster [--dark] [--plain] [--paper a4|a3|letter]` in the CLI; the user looks at the two posters before `poster.svg` is blessed; Studio republished with `scripts/publish-pages`.
 
-**Wave 2: Studio shares** (one agent):
+**Wave 2: Studio shares** ✅ (one agent; the gate record is in HISTORY.md):
 - **W2** owns `shawline-wasm` and `playground/`: wasm exports for `encode`, `decode`, `poster` and `definition_names`; Share and its clipboard fallback; opening a `#v1.` link into your sheets, with the three refusals; the Poster dialog (paper, the too-small warning, Download SVG and Print). Node checks: every `corpus/links/` fixture opens as a sheet of yours, and the same link twice gives one sheet.
 
-**Gate** (P12's): workspace tests and clippy on host and wasm, the Node checks, and Studio at 320 px and 1,024 px for every new control. Then the lead publishes to Pages, opens the live Studio in the browser pane, and opens there a link made by the local CLI. Then the user's pass, which is also the first playtest of everything since P10:
+**Gate** (P12's): workspace tests and clippy on host and wasm, the Node checks, and Studio at 320 px and 1,024 px for every new control. Then the lead publishes to Pages, opens the live Studio in the browser pane, and opens there a link made by the local CLI; that much is done (HISTORY.md, "P12 wave 2"). Then the user's pass, which is also the first playtest of everything since P10:
 1. build `03-double` with the keyboard alone, and it runs 42;
 2. repair each of the 18 codes in the repair table, twelve in one click and six through "Fix…";
 3. extract a node and its constant from `11-even-odd`'s default arm, and the output stays 0 and 1;
