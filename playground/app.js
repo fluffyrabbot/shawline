@@ -305,8 +305,12 @@ function refresh() {
   showDrawing();
   scheduleTrace();
   if (isYours(slot)) {
-    const option = optionOf(slot);
-    if (option) option.textContent = sheetLabel(doc().definition_names(), reading);
+    yoursTextLabels.set(slot, sheetLabel(doc().definition_names(), reading));
+    // Renaming one sheet can number, or stop numbering, another.
+    for (const [name, label] of yoursLabels()) {
+      const option = optionOf(name);
+      if (option) option.textContent = label;
+    }
   }
   if (marked) store.unmarkDrawing();
 }
@@ -2370,8 +2374,29 @@ const optionOf = (name) => [...examples.options].find((o) => o.value === name);
 
 /** A slot as the picker and the gallery name it. */
 function slotLabel(name, edited = false) {
-  if (isYours(name)) return yoursLabel(name === slot ? editor.value : store.draft(name) ?? "");
+  if (isYours(name)) return yoursLabels().get(name) ?? yoursLabel(store.draft(name) ?? "");
   return `${name === TOUR_SLOT ? `Tour · ${label(TOUR_EXAMPLE)}` : label(name)}${edited ? " · edited" : ""}`;
+}
+
+/** Each sheet of yours's label as its text gives it, kept so relabelling parses nothing. */
+const yoursTextLabels = new Map();
+
+/**
+ * Your sheets' labels in list order. A label two sheets share (the same
+ * link opened, changed and shared again; two New sheets) is numbered from
+ * the second, "· 2", so the picker tells them apart.
+ */
+function yoursLabels() {
+  const seen = new Map();
+  return new Map(store.yours().map((name) => {
+    if (!yoursTextLabels.has(name)) {
+      yoursTextLabels.set(name, yoursLabel(name === slot ? editor.value : store.draft(name) ?? ""));
+    }
+    const base = yoursTextLabels.get(name);
+    const count = (seen.get(base) ?? 0) + 1;
+    seen.set(base, count);
+    return [name, count === 1 ? base : `${base} · ${count}`];
+  }));
 }
 
 /** A sheet of yours named by its text (`sheetLabel`). */
@@ -2405,7 +2430,11 @@ function listSheets() {
   }
   const yoursGroup = document.createElement("optgroup");
   yoursGroup.label = "Yours";
-  yoursGroup.append(...store.yours().map((name) => new Option(slotLabel(name), name)), new Option("New sheet", NEW_SHEET));
+  // Read afresh: a draft can change while its sheet isn't open (one set
+  // aside, then restored).
+  yoursTextLabels.clear();
+  const labels = yoursLabels();
+  yoursGroup.append(...store.yours().map((name) => new Option(labels.get(name), name)), new Option("New sheet", NEW_SHEET));
   const tourOption = new Option(slotLabel(TOUR_SLOT), TOUR_SLOT);
   tourOption.hidden = true;
   examples.replaceChildren(examplesGroup, yoursGroup, tourOption);

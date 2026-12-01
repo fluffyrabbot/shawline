@@ -37,7 +37,7 @@ export const NO_HASH =
 
 /** What opening a link says once its sheet is open. */
 export const openedNote = (added) =>
-  added ? "Opened the link as a sheet of yours, listed under Yours." : "This link’s sheet is already under Yours; it opened with your edits.";
+  added ? "Opened the link as a sheet of yours, listed under Yours." : "This link’s sheet is already under Yours, and it opened as you left it.";
 
 /**
  * Reads `fragment` (an address without its `#`) as a link and keeps its

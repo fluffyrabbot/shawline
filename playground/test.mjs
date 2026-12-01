@@ -785,7 +785,7 @@ await testAsync("the same link opened twice gives one sheet, and its edits survi
   const other = await admitLink(store, fragmentOf("links/01-hello.link"), shawline.decode);
   assert.deepEqual(store.yours(), [first.slot, other.slot], "another link opens beside it");
   assert.match(openedNote(true), /Yours/);
-  assert.match(openedNote(false), /your edits/);
+  assert.match(openedNote(false), /as you left it/);
 });
 
 await testAsync("a link's sheet can be removed, and its link then opens it afresh", async () => {
