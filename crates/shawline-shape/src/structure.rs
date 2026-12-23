@@ -202,8 +202,7 @@ impl Mapping {
 impl Structure {
     /// The structure of `diagram`, which must be `recognize(grid)`.
     pub fn of(grid: &Grid, diagram: &Diagram) -> Self {
-        let text_at = text_cells(diagram);
-        let across = |p: Pos, d: Dir| across(grid, diagram, &text_at, p, d);
+        let across = |p: Pos, d: Dir| across(grid, diagram, p, d);
 
         let boxes = diagram
             .boxes
@@ -241,7 +240,7 @@ impl Structure {
             .collect();
 
         let mut wires: Vec<WirePart> =
-            (0..diagram.wires.len()).map(|w| wire_part(grid, diagram, &text_at, w)).collect();
+            (0..diagram.wires.len()).map(|w| Structure::wire(grid, diagram, w)).collect();
         wires.sort();
 
         let mut codes: Vec<Code> =
@@ -372,7 +371,22 @@ impl Structure {
 
     /// Wire `w` of `diagram` as [`Structure::of`] records it.
     pub fn wire(grid: &Grid, diagram: &Diagram, w: usize) -> WirePart {
-        wire_part(grid, diagram, &text_cells(diagram), w)
+        let wire = &diagram.wires[w];
+        let mut terms: Vec<Term> = wire
+            .ends
+            .iter()
+            .map(|e| {
+                let end = match e.kind {
+                    EndKind::Port(p) => port_index(&diagram.boxes, p).map_or(End::Blocked, |(b, k)| End::Port(b, k)),
+                    EndKind::Arrow => End::Arrow(across(grid, diagram, e.pos, e.facing)),
+                    EndKind::Open => End::Open(across(grid, diagram, e.pos, e.facing)),
+                    EndKind::Blocked => End::Blocked,
+                };
+                Term { facing: e.facing, end }
+            })
+            .collect();
+        terms.sort();
+        WirePart { terms, tees: wire.tees.len(), crossings: wire.crossings.len() }
     }
 
     /// Declares that the branch ending at term `at` is removed. A wire left
@@ -403,33 +417,6 @@ pub fn port_index(boxes: &[BoxShape], p: Pos) -> Option<(usize, usize)> {
     boxes.iter().enumerate().find_map(|(b, shape)| shape.ports.iter().position(|q| q.pos == p).map(|k| (b, k)))
 }
 
-fn text_cells(diagram: &Diagram) -> HashMap<Pos, usize> {
-    let mut text_at = HashMap::new();
-    for (i, t) in diagram.texts.iter().enumerate() {
-        text_at.extend(t.cells().map(|p| (p, i)));
-    }
-    text_at
-}
-
-fn wire_part(grid: &Grid, diagram: &Diagram, text_at: &HashMap<Pos, usize>, w: usize) -> WirePart {
-    let wire = &diagram.wires[w];
-    let mut terms: Vec<Term> = wire
-        .ends
-        .iter()
-        .map(|e| {
-            let end = match e.kind {
-                EndKind::Port(p) => port_index(&diagram.boxes, p).map_or(End::Blocked, |(b, k)| End::Port(b, k)),
-                EndKind::Arrow => End::Arrow(across(grid, diagram, text_at, e.pos, e.facing)),
-                EndKind::Open => End::Open(across(grid, diagram, text_at, e.pos, e.facing)),
-                EndKind::Blocked => End::Blocked,
-            };
-            Term { facing: e.facing, end }
-        })
-        .collect();
-    terms.sort();
-    WirePart { terms, tees: wire.tees.len(), crossings: wire.crossings.len() }
-}
-
 /// Each wire's terms, with as much of its routing as `routing` keeps,
 /// sorted.
 fn routed(wires: &[WirePart], routing: Routing) -> Vec<(&[Term], usize, usize)> {
@@ -445,7 +432,7 @@ fn routed(wires: &[WirePart], routing: Routing) -> Vec<(&[Term], usize, usize)> 
     out
 }
 
-fn across(grid: &Grid, diagram: &Diagram, text_at: &HashMap<Pos, usize>, from: Pos, dir: Dir) -> Across {
+fn across(grid: &Grid, diagram: &Diagram, from: Pos, dir: Dir) -> Across {
     if !dir.is_horizontal() {
         return Across::Nothing;
     }
@@ -459,7 +446,7 @@ fn across(grid: &Grid, diagram: &Diagram, text_at: &HashMap<Pos, usize>, from: P
         if grid.get(p) == ' ' {
             continue;
         }
-        if let Some(&i) = text_at.get(&p) {
+        if let Some(i) = diagram.text_at(p) {
             return Across::Text(i);
         }
         if diagram.strokes.get(p).is_some() {

@@ -70,6 +70,17 @@ pub fn recognize(grid: &Grid) -> Diagram {
     Diagram { boxes, wires, texts, diagnostics, strokes }
 }
 
+impl Diagram {
+    /// The index of the text covering cell `p`. Texts are in row-major
+    /// order and never overlap, so only the last one starting at or before
+    /// `p` can.
+    pub fn text_at(&self, p: Pos) -> Option<usize> {
+        let i = self.texts.partition_point(|t| t.pos <= p).checked_sub(1)?;
+        let t = &self.texts[i];
+        (t.pos.row == p.row && p.col < t.pos.col + t.width).then_some(i)
+    }
+}
+
 /// Whether `t`'s cells are hidden from stroke recognition: only a closed
 /// literal's. An unclosed one is already `S002`, and masking the rest of its
 /// row would also erase the border of the box it sits in.
@@ -154,6 +165,21 @@ mod tests {
         assert_eq!(title.content, "·𐑨𐑛");
         let names: Vec<_> = d.texts.iter().map(|t| (t.content.as_str(), t.owner)).collect();
         assert!(names.contains(&("𐑩", Some(0))) && names.contains(&("𐑚", None)));
+    }
+
+    #[test]
+    fn text_at_finds_the_text_covering_each_cell() {
+        let src = "𐑩𐑯 «𐑚 𐑛»  12\n\n  𐑤\n";
+        let d = diagram(src);
+        let grid = Grid::parse(src).unwrap();
+        for row in 0..grid.height() {
+            for col in 0..grid.width() + 2 {
+                let p = Pos::new(row, col);
+                let want = d.texts.iter().position(|t| t.cells().any(|q| q == p));
+                assert_eq!(d.text_at(p), want, "{p:?}");
+            }
+        }
+        assert_eq!(d.texts.len(), 4);
     }
 
     #[test]
