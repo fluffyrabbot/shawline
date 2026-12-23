@@ -13,6 +13,8 @@ use shawline_doc::Doc;
 use shawline_layout::generate::{self, Size};
 use shawline_layout::{RefusalKind, draw, equiv};
 
+mod oracle;
+
 /// Everything wrong with drawing one sheet, or `Ok(None)` when it was
 /// drawn and passed, `Ok(Some(kind))` when it was refused.
 fn check(seed: u64, size: Size) -> Result<Option<(RefusalKind, String)>, String> {
@@ -82,11 +84,11 @@ fn generated_sheets_are_drawn_faithfully() {
             match checked {
                 Ok(None) => laid_out += 1,
                 Ok(Some((kind, reason))) => {
+                    // Generated sheets are within every limit, so any
+                    // refusal is a fault.
                     *refused.entry(kind.name()).or_default() += 1;
-                    if kind != RefusalKind::TooLarge {
-                        eprintln!("{label} seed {seed}: refused as {}: {reason}", kind.name());
-                        failed.push((label, seed));
-                    }
+                    eprintln!("{label} seed {seed}: refused as {}: {reason}", kind.name());
+                    failed.push((label, seed));
                 }
                 Err(e) => {
                     eprintln!("{label} seed {seed}: {e}");
@@ -106,4 +108,28 @@ fn generated_sheets_are_drawn_faithfully() {
         times.join(", ")
     );
     assert!(failed.is_empty(), "{} generated sheets failed a check", failed.len());
+}
+
+/// Inlines every call of a definition on small generated sheets, once each
+/// is drawn, and compares the result with the oracle's. `SHAWLINE_SWEEP`
+/// sets the seeds, as above.
+#[test]
+fn generated_calls_inline_faithfully() {
+    let n: u64 = std::env::var("SHAWLINE_SWEEP").ok().and_then(|v| v.parse().ok()).unwrap_or(200);
+    let (mut inlined, mut failed) = (0, Vec::new());
+    let start = Instant::now();
+    for seed in 0..n {
+        let Ok(text) = draw(&generate::sheet(seed, Size::SMALL), &[]) else { continue };
+        let doc = Doc::new(text);
+        for (def, word) in oracle::calls(&doc) {
+            inlined += 1;
+            if let Err(e) = oracle::check_inline(&doc, def, word) {
+                eprintln!("small seed {seed}, the call at {word}: {e}");
+                failed.push(seed);
+            }
+        }
+    }
+    eprintln!("seeds 0..{n}: {inlined} calls inlined, {} failed, in {:.1?}", failed.len(), start.elapsed());
+    assert!(inlined > 0, "found no calls");
+    assert!(failed.is_empty(), "{} inlines failed", failed.len());
 }

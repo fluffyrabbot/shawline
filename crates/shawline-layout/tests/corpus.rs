@@ -13,6 +13,8 @@ use std::path::Path;
 use shawline_doc::Doc;
 use shawline_layout::{equiv, relayout};
 
+mod oracle;
+
 /// The longest run compared, in VM steps.
 const RUN_STEPS: u64 = 2_000_000;
 
@@ -113,4 +115,32 @@ fn every_valid_sheet_relays_out_faithfully() {
     }
     assert!(checked > 0, "found no valid sheets");
     assert!(failed.is_empty(), "{} of {checked} sheets failed", failed.len());
+}
+
+/// Inlines every call of a definition on every valid sheet, each on the
+/// sheet as tidied, and compares the result with the oracle's.
+#[test]
+fn every_call_on_a_valid_sheet_inlines_faithfully() {
+    let mut inlined = 0;
+    let mut failed = Vec::new();
+    for (name, text) in sheets() {
+        let doc = Doc::new(text);
+        if doc.module().is_none() {
+            continue;
+        }
+        let Ok(tidy) = laid_out(&doc) else { continue };
+        let tidy = Doc::new(tidy);
+        for (def, word) in oracle::calls(&tidy) {
+            inlined += 1;
+            if let Err(e) = oracle::check_inline(&tidy, def, word) {
+                failed.push(format!("{name}, the call at {word}: {e}"));
+            }
+        }
+    }
+    for f in &failed {
+        eprintln!("{f}");
+    }
+    eprintln!("{inlined} calls inlined: {} failed", failed.len());
+    assert!(inlined > 0, "found no calls");
+    assert!(failed.is_empty(), "{} of {inlined} inlines failed", failed.len());
 }
