@@ -1067,14 +1067,14 @@ export class Studio {
   }
 
   /**
-   * The revision an edit would make of the shown one, for a ghost, or null
-   * when it would be refused. Nothing is written; the caller frees it.
+   * What an edit would make of the shown revision, for a ghost: `{ ok: true,
+   * text }`, or the refusal. Nothing is written.
    */
   trial(edit) {
     const result = this.host.apply(this.doc(), edit);
-    if (!result.ok) return null;
+    if (!result.ok) return result;
     result.map?.free();
-    return result.doc;
+    return { ok: true, text: this.host.seed(result.doc) };
   }
 
   /** The refusal an edit would meet on the shown revision, or null: a trial, for a live verdict. Nothing is written. */
@@ -1307,10 +1307,10 @@ export class Studio {
     return result;
   }
 
-  /** The revision Tidy or Inline would make of the shown one, for a ghost, or null when it is refused. The studio keeps it. */
+  /** What Tidy or Inline would make of the shown revision, for a ghost, as `trial` gives it. */
   laidOut(edit) {
     const result = this.layout(edit);
-    return result.ok ? result.doc : null;
+    return result.ok ? { ok: true, text: result.doc.text } : result;
   }
 
   /** Frees the kept results of Tidy and Inline. */
@@ -1629,73 +1629,38 @@ export class Marquee {
   }
 }
 
-/** How long a Fix button is hovered or focused before its repair is drawn as a ghost, in milliseconds. */
+/** How long a button is hovered or focused before its ghost is drawn, in milliseconds. */
 export const GHOST_MS = 150;
 
 /**
- * A repair's ghost (PLAN P10, Decisions: Repairs), without the page: once
- * its Fix button has been hovered or focused for `GHOST_MS`, the sheet its
- * edit would leave is drawn over the drawing until the pointer or the focus
- * leaves. `trial(edit)` gives that revision, or null when the edit would
- * be refused, which the press says; `show(doc)` and `hide()` draw and
- * remove it; `timers` stands in for the page's in tests. A repair that is
- * all follow-up has no ghost.
+ * The ghost of a repair, Tidy or Inline (PLAN P10, Decisions: Repairs),
+ * without the page: once its button has been hovered or focused for
+ * `GHOST_MS`, the sheet its edit would leave is drawn over the drawing until
+ * the pointer or the focus leaves. `show(text)` and `hide()` draw and remove
+ * it; `timers` stands in for the page's in tests.
  */
-export class RepairGhost {
-  constructor({ trial, show, hide, timers = globalThis }) {
-    Object.assign(this, { trial, show, hide, timers });
-    this.timer = null;
-    /** The revision drawn as the ghost, freed when it goes. */
-    this.shown = null;
-  }
-
-  /** A Fix button was hovered or focused. */
-  enter(repair) {
-    this.leave();
-    if (!repair.edit) return;
-    this.timer = this.timers.setTimeout(() => {
-      this.timer = null;
-      this.shown = this.trial(repair.edit);
-      if (this.shown) this.show(this.shown);
-    }, GHOST_MS);
-  }
-
-  /** The pointer or the focus left it, or it was pressed. */
-  leave() {
-    if (this.timer !== null) this.timers.clearTimeout(this.timer);
-    this.timer = null;
-    if (!this.shown) return;
-    this.hide();
-    this.shown.free();
-    this.shown = null;
-  }
-}
-
-/**
- * Tidy's and Inline's ghost, drawn as a repair's is: once the button has
- * been hovered or focused for `GHOST_MS`, `enter(sheet)` asks `sheet()` for
- * the revision the edit would leave (`Studio.laidOut`, computed then and
- * kept by the studio, so this never frees it), or null when the edit would
- * be refused, which the press says. `show(doc)` and `hide()` draw and
- * remove it; `timers` stands in for the page's in tests.
- */
-export class LayoutGhost {
+export class Ghost {
   constructor({ show, hide, timers = globalThis }) {
     Object.assign(this, { show, hide, timers });
+    /** The timer of the hover or focus under way, which also tells it from an earlier one. */
     this.timer = null;
     this.shown = false;
   }
 
-  /** A Tidy or Inline button was hovered or focused. */
-  enter(sheet) {
+  /**
+   * A button was hovered or focused. `ask(done)` hands `done` what its edit
+   * would leave, now or later: `{ ok: true, text }`, or a refusal, which has
+   * no ghost, since the press says why.
+   */
+  enter(ask) {
     this.leave();
-    this.timer = this.timers.setTimeout(() => {
-      this.timer = null;
-      const doc = sheet();
-      if (!doc) return;
-      this.shown = true;
-      this.show(doc);
-    }, GHOST_MS);
+    const timer = (this.timer = this.timers.setTimeout(() => {
+      ask(({ ok, text }) => {
+        if (!ok || this.timer !== timer) return;
+        this.shown = true;
+        this.show(text);
+      });
+    }, GHOST_MS));
   }
 
   /** The pointer or the focus left it, it was pressed, or the sheet changed. */

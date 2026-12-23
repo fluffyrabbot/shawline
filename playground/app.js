@@ -16,7 +16,7 @@ import { Flight } from "./flight.js";
 import { Layer } from "./layer.js";
 import {
   Studio, KEYS, SCRUB_PX, readView, badgeCell, anchorOf, sameTarget, keyOf, same, sourceAt, sinkAt, wireAt, boxAt,
-  portSpot, switchLike, portCounts, BoxTool, Marquee, RepairGhost, LayoutGhost, partAt, partsIn,
+  portSpot, switchLike, portCounts, BoxTool, Marquee, Ghost, partAt, partsIn,
 } from "./studio.js";
 import { Choices, offer, placing } from "./palette.js";
 import {
@@ -439,7 +439,8 @@ function fixButton(repair, i) {
   const fix = repair.edit ? "Hover to see the fix drawn, press to make it" : "Press to start the fix";
   button.dataset.plainTitle = `${fix}. In the drawing, F fixes the diagnostic at the cursor.`;
   button.title = button.dataset.plainTitle;
-  const enter = () => (highlight(i, true), repairGhost.enter(repair));
+  // A repair that is all follow-up has no ghost, but takes another's away.
+  const enter = () => (highlight(i, true), repairGhost.enter((done) => repair.edit && done(studio.trial(repair.edit))));
   const leave = () => (highlight(i, false), repairGhost.leave());
   button.addEventListener("pointerenter", enter);
   button.addEventListener("focus", enter);
@@ -1756,7 +1757,7 @@ function inlineButton({ at, name }) {
   const button = el("button", "quiet inline-call", "Inline");
   button.type = "button";
   button.title = `Put the body of ·${name} in this node's place, laying out what calls it afresh. Hover to see it drawn (N)`;
-  ghostOn(button, () => studio.laidOut({ kind: "inline", at }));
+  ghostOn(button, { kind: "inline", at });
   button.addEventListener("click", () => {
     layoutGhost.leave();
     studio.inline();
@@ -2365,9 +2366,9 @@ $("format").addEventListener("click", () => {
 // does; pressed, it makes the edit as one undo step. The result is computed
 // on the first hover, focus or press, and kept for that revision.
 
-/** Draws `sheet()`'s revision as a ghost while `button` is hovered or focused. */
-function ghostOn(button, sheet) {
-  const enter = () => layoutGhost?.enter(sheet);
+/** Draws what `edit` would leave as a ghost while `button` is hovered or focused. */
+function ghostOn(button, edit) {
+  const enter = () => layoutGhost?.enter((done) => done(studio.laidOut(edit)));
   const leave = () => layoutGhost?.leave();
   button.addEventListener("pointerenter", enter);
   button.addEventListener("focus", enter);
@@ -2375,7 +2376,7 @@ function ghostOn(button, sheet) {
   button.addEventListener("blur", leave);
 }
 
-ghostOn($("tidy"), () => studio.laidOut({ kind: "tidy" }));
+ghostOn($("tidy"), { kind: "tidy" });
 $("tidy").addEventListener("click", () => {
   layoutGhost?.leave();
   // Said beside the button too, as Format does: on a narrow window the
@@ -2770,9 +2771,9 @@ async function main() {
   boxTool = new BoxTool(studio, cellAt);
   marquee = new Marquee(studio, cellAt, boxTool);
   let ghost = null;
-  const show = (other) => {
+  const show = (text) => {
     ghost?.remove();
-    ghost = sheetGhost(other);
+    ghost = sheetGhost(docs.get(text));
     ghost.classList.add("shown");
     drawing.append(ghost);
   };
@@ -2780,8 +2781,8 @@ async function main() {
     ghost?.remove();
     ghost = null;
   };
-  repairGhost = new RepairGhost({ trial: (edit) => studio.trial(edit), show, hide });
-  layoutGhost = new LayoutGhost({ show, hide });
+  repairGhost = new Ghost({ show, hide });
+  layoutGhost = new Ghost({ show, hide });
   showInspector();
   // The page's own Shavian, marked in index.html, shows its readings too.
   layer.resay(document);

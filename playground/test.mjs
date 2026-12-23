@@ -447,10 +447,22 @@ test("a changed text misses the cache, and a second Doc of a kept text is freed"
 
 const { Flight } = await import("./flight.js");
 
+/** Timers that fire when a check says so. */
+function fakeTimers() {
+  const due = new Map();
+  let ids = 0;
+  return {
+    due,
+    setTimeout: (fn, ms) => (due.set(++ids, { fn, ms }), ids),
+    clearTimeout: (id) => due.delete(id),
+    /** Fires all that are due. */
+    wait: () => [...due].forEach(([id, { fn }]) => (due.delete(id), fn())),
+  };
+}
+
 function fakeFlight(current) {
   const workers = [];
-  const timers = new Map();
-  let ids = 0;
+  const timers = fakeTimers();
   const settled = [];
   const flight = new Flight({
     spawn: () => {
@@ -463,18 +475,16 @@ function fakeFlight(current) {
     limit: 1000,
     current,
     settle: (job, outcome) => settled.push([job?.rev, outcome]),
-    timers: { setTimeout: (fn) => (timers.set(++ids, fn), ids), clearTimeout: (id) => timers.delete(id) },
+    timers,
   });
   const trace = (rev) => flight.request({ kind: "trace", src: `text ${rev}`, rev });
   const answer = (worker, rev, data = {}) => worker.onmessage({ data: { kind: "trace", rev, wires: [], ...data } });
   /** Fires the one kill timer pending. */
   const expire = () => {
-    assert.equal(timers.size, 1);
-    const [[id, fn]] = timers;
-    timers.delete(id);
-    fn();
+    assert.equal(timers.due.size, 1);
+    timers.wait();
   };
-  return { flight, workers, timers, settled, trace, answer, expire };
+  return { flight, workers, timers: timers.due, settled, trace, answer, expire };
 }
 
 test("rev protocol: a result for a text since edited is ignored", () => {
@@ -1027,18 +1037,16 @@ test("the tour's second step rings ·𐑥𐑱𐑯 with its strip and the 𐑐 no
 const { Layer } = await import("./layer.js");
 
 function fakeLayer({ on = true, annotate = shawline.annotate } = {}) {
-  const timers = new Map();
-  let ids = 0;
+  const timers = fakeTimers();
   const flips = [];
   const layer = new Layer({
     on,
     annotate,
     changed: () => flips.push(layer.shown),
-    timers: { setTimeout: (fn) => (timers.set(++ids, fn), ids), clearTimeout: (id) => timers.delete(id) },
+    timers,
   });
-  /** Lets the peek's beat pass, as if Alt were held on. */
-  const wait = () => [...timers].forEach(([id, fn]) => (timers.delete(id), fn()));
-  return { layer, flips, timers, wait };
+  // `wait` lets the peek's beat pass, as if Alt were held on.
+  return { layer, flips, timers: timers.due, wait: timers.wait };
 }
 
 /** A key event as the window's listener sees it, noting a preventDefault. */
@@ -2079,7 +2087,7 @@ test("below the last definition, a Box tool drag places another one blank line u
 // and ghost repairs.
 
 const studioModule = await import("./studio.js");
-const { Marquee, RepairGhost, GHOST_MS, partAt, partCell, definitionName } = studioModule;
+const { Marquee, Ghost, GHOST_MS, partAt, partCell, definitionName } = studioModule;
 const { undrawable } = await import("./view.js");
 
 /**
@@ -2345,39 +2353,39 @@ test("a refused repair says why as other refusals do, with its edit and follow-u
   assert.deepEqual([host.steps.length, studio.wiring], [0, null], "nothing is written, and no follow-up starts");
 });
 
-test("a Fix button's ghost is drawn after 150 ms of hover or focus, and goes when it is left", () => {
+test("a button's ghost is drawn after 150 ms of hover or focus, and goes when it is left", () => {
   const { studio } = studioOn(double);
-  const timers = new Map();
-  let ids = 0;
-  const shown = [];
-  let hidden = 0;
-  const ghost = new RepairGhost({
-    trial: (edit) => studio.trial(edit),
-    show: (d) => shown.push(d.text),
-    hide: () => hidden++,
-    timers: { setTimeout: (fn, ms) => (timers.set(++ids, { fn, ms }), ids), clearTimeout: (id) => timers.delete(id) },
-  });
-  const wait = () => [...timers].forEach(([id, { fn }]) => (timers.delete(id), fn()));
-  const move = { at: cell(4, 10), code: "Y000", label: "Fix", edit: EDITS.move_box(4, 10, 1, 0), then: { kind: "none", at: null } };
+  const timers = fakeTimers();
+  const drawn = [];
+  const ghost = new Ghost({ show: (text) => drawn.push(text), hide: () => drawn.push(null), timers });
+  const fix = (edit) => ghost.enter((done) => done(studio.trial(edit)));
+  const move = EDITS.move_box(4, 10, 1, 0);
+  const moved = edits.move_box(double, 4, 10, 1, 0).text;
   assert.equal(GHOST_MS, 150);
-  ghost.enter(move);
-  assert.deepEqual([[...timers.values()].map((t) => t.ms), shown], [[GHOST_MS], []]);
+  fix(move);
+  assert.deepEqual([[...timers.due.values()].map((t) => t.ms), drawn], [[GHOST_MS], []]);
   ghost.leave();
-  wait();
-  assert.deepEqual(shown, [], "left before the beat, nothing is drawn");
-  ghost.enter(move);
-  wait();
-  assert.deepEqual(shown, [edits.move_box(double, 4, 10, 1, 0).text]);
-  const drawn = ghost.shown;
+  timers.wait();
+  assert.deepEqual(drawn, [], "left before the beat, nothing is drawn");
+  fix(move);
+  timers.wait();
   ghost.leave();
-  assert.equal(hidden, 1);
-  assert.throws(() => drawn.text, "the ghost's revision is freed");
-  // A refused edit, or a repair that is all follow-up, has no ghost.
-  ghost.enter({ ...move, edit: EDITS.move_box(4, 10, 0, 20) });
-  wait();
-  ghost.enter({ ...move, edit: null });
-  assert.equal(timers.size, 0);
-  assert.deepEqual([shown.length, hidden], [1, 1]);
+  ghost.leave();
+  assert.deepEqual(drawn, [moved, null]);
+  fix(EDITS.move_box(4, 10, 0, 20));
+  timers.wait();
+  ghost.leave();
+  assert.equal(drawn.length, 2, "a refused edit has no ghost");
+  fix(move);
+  timers.wait();
+  ghost.enter(() => {});
+  assert.deepEqual(drawn.slice(2), [moved, null], "a button with no ghost of its own takes another's away");
+  let late;
+  ghost.enter((done) => (late = done));
+  timers.wait();
+  ghost.leave();
+  late({ ok: true, text: moved });
+  assert.equal(drawn.length, 4, "what comes once the button is left isn't drawn");
 });
 
 test("F with no known fix at the cursor says so and edits nothing", () => {
@@ -2488,7 +2496,6 @@ test("every wave 3 gesture has a key in the ? overlay", () => {
 // Tidy and Inline: automatic layout (shawline-layout), reached through
 // `apply` as `{ kind: "tidy" }` and `{ kind: "inline", at }`.
 
-const { LayoutGhost } = studioModule;
 /** A run as a reader sees it: the printed outputs, and the runtime error's code and message without its cell, which a redrawing moves. */
 const runOf = (src) => {
   const r = shawline.run(src);
@@ -2571,8 +2578,7 @@ test("T tidies the sheet as one undo step, formatting included, says so, and Tid
   const { studio, host, press } = studioOn(src);
   const tidies = () => host.sent.filter((e) => e.kind === "tidy").length;
   assert.equal(tidies(), 0, "nothing is laid out until asked");
-  const ghost = studio.laidOut({ kind: "tidy" });
-  assert.equal(ghost.text, tidied(src));
+  assert.deepEqual(studio.laidOut({ kind: "tidy" }), { ok: true, text: tidied(src) });
   assert.equal(press("t"), true);
   assert.equal(tidies(), 1, "the ghost's result is the one pressed");
   assert.deepEqual(host.steps, [tidied(src)], "one undo step, though the sheet wasn't canonical");
@@ -2589,7 +2595,7 @@ test("T tidies the sheet as one undo step, formatting included, says so, and Tid
 
 test("T on a sheet with errors writes nothing and says why in the status line", () => {
   const { studio, host, press } = studioOn(corpus("93-arity.shaw"));
-  assert.equal(studio.laidOut({ kind: "tidy" }), null, "a refused Tidy has no ghost");
+  assert.equal(studio.laidOut({ kind: "tidy" }).ok, false, "a refused Tidy has no ghost");
   press("t");
   assert.equal(host.steps.length, 0);
   const [said, kind] = host.statuses.at(-1);
@@ -2626,37 +2632,6 @@ test("an inline node calling a definition is a call N takes, and the definition 
   assert.deepEqual(runOf(host.current), runOf(src));
   assert.deepEqual(sheet(host.current).definition_names(), ["𐑥𐑱𐑯", "𐑛𐑳𐑚𐑩𐑤"]);
   assert.deepEqual(host.statuses.at(-1), ["Inlined ·𐑛𐑳𐑚𐑩𐑤: its body runs where the call was.", "hint"]);
-});
-
-test("a Tidy or Inline ghost is drawn after 150 ms of hover or focus from the kept result, which it never frees", () => {
-  const { studio, host } = studioOn(double);
-  const timers = new Map();
-  let ids = 0;
-  const shown = [];
-  let hidden = 0;
-  const ghost = new LayoutGhost({
-    show: (d) => shown.push(d.text),
-    hide: () => hidden++,
-    timers: { setTimeout: (fn, ms) => (timers.set(++ids, { fn, ms }), ids), clearTimeout: (id) => timers.delete(id) },
-  });
-  const wait = () => [...timers].forEach(([id, { fn }]) => (timers.delete(id), fn()));
-  const tidy = () => studio.laidOut({ kind: "tidy" });
-  ghost.enter(tidy);
-  assert.deepEqual([[...timers.values()].map((t) => t.ms), host.sent], [[GHOST_MS], []], "nothing is laid out before the beat");
-  ghost.leave();
-  wait();
-  assert.deepEqual([shown, host.sent], [[], []], "left before the beat, nothing is laid out or drawn");
-  ghost.enter(tidy);
-  wait();
-  assert.deepEqual(shown, [tidied(double)]);
-  ghost.leave();
-  assert.equal(hidden, 1);
-  assert.equal(tidy().text, tidied(double), "the kept revision outlives its ghost");
-  ghost.enter(() => studio.laidOut({ kind: "inline", at: cell(5, 12) }));
-  wait();
-  ghost.leave();
-  assert.deepEqual([shown.length, hidden], [1, 1], "a refused Inline has no ghost");
-  assert.equal(host.sent.length, 2);
 });
 
 test("T and N are in the ? overlay", () => {
