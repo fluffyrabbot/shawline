@@ -4,7 +4,7 @@
 //! `+`, `.` and `'` take theirs from their neighbours, which is what lets a
 //! rough ASCII sketch mean the same thing as its canonical form.
 
-use shawline_grid::{Dir, Grid, Pos};
+use shawline_grid::{Cells, Dir, Grid, Pos};
 
 pub const N: u8 = Dir::N.bit();
 pub const E: u8 = Dir::E.bit();
@@ -108,7 +108,7 @@ pub fn is_stroke_char(ch: char) -> bool {
 #[derive(Clone, Debug)]
 pub struct StrokeMap {
     cells: Vec<Vec<Option<Stroke>>>,
-    masked: Vec<Vec<bool>>,
+    masked: Cells<bool>,
 }
 
 impl StrokeMap {
@@ -116,23 +116,17 @@ impl StrokeMap {
         Self::masking(grid, [])
     }
 
-    /// Strokes with the `masked` cells treated as text: never a stroke, and
-    /// nothing an ASCII joint can join.
-    pub fn masking(grid: &Grid, masked: impl IntoIterator<Item = Pos>) -> Self {
-        let mut rows: Vec<Vec<bool>> = (0..grid.height()).map(|row| vec![false; grid.row(row).len()]).collect();
-        for p in masked {
-            if let Some(cell) = rows.get_mut(p.row).and_then(|r| r.get_mut(p.col)) {
-                *cell = true;
-            }
-        }
-        let masked = rows;
-        let is_masked = |p: Pos| masked.get(p.row).and_then(|r| r.get(p.col)) == Some(&true);
+    /// Strokes with the cells of `text` masked: never a stroke, and nothing
+    /// an ASCII joint can join.
+    pub fn masking(grid: &Grid, text: impl IntoIterator<Item = Pos>) -> Self {
+        let mut masked = Cells::default();
+        text.into_iter().for_each(|p| masked.set(p, true));
         let cells = (0..grid.height())
             .map(|row| {
                 (0..grid.row(row).len())
                     .map(|col| {
                         let p = Pos::new(row, col);
-                        if is_masked(p) { None } else { resolve(grid, p, &is_masked) }
+                        if masked.get(p) { None } else { resolve(grid, p, &masked) }
                     })
                     .collect()
             })
@@ -146,11 +140,11 @@ impl StrokeMap {
 
     /// True if `p` lies in a masked text span.
     pub fn is_masked(&self, p: Pos) -> bool {
-        self.masked.get(p.row).and_then(|r| r.get(p.col)) == Some(&true)
+        self.masked.get(p)
     }
 }
 
-fn resolve(grid: &Grid, p: Pos, masked: &impl Fn(Pos) -> bool) -> Option<Stroke> {
+fn resolve(grid: &Grid, p: Pos, masked: &Cells<bool>) -> Option<Stroke> {
     let ch = grid.get(p);
     if let Some(s) = fixed(ch) {
         return Some(s);
@@ -161,7 +155,7 @@ fn resolve(grid: &Grid, p: Pos, masked: &impl Fn(Pos) -> bool) -> Option<Stroke>
         .filter(|&d| possible & d.bit() != 0)
         .filter(|&d| {
             p.step(d)
-                .is_some_and(|q| !masked(q) && potential(grid.get(q)) & d.opposite().bit() != 0)
+                .is_some_and(|q| !masked.get(q) && potential(grid.get(q)) & d.opposite().bit() != 0)
         })
         .fold(0, |acc, d| acc | d.bit());
     let kind = match conn.count_ones() {

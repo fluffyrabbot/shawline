@@ -4,10 +4,12 @@
 //! relative to each other. This crate turns text into a [`Grid`], enforcing the
 //! closed [repertoire] so every cell is exactly one column wide.
 
+mod cells;
 pub mod repertoire;
 
 use std::fmt;
 
+pub use cells::Cells;
 pub use repertoire::{Class, classify};
 
 /// A cell position, zero-based.

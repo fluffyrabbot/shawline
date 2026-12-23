@@ -1,9 +1,9 @@
 //! Wire tracing: groups the stroke cells outside box borders into [`Wire`]s,
 //! as defined in [`crate::wire`].
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
-use shawline_grid::{Diagnostic, Dir, Grid, Pos, Rect};
+use shawline_grid::{Cells, Diagnostic, Dir, Grid, Pos, Rect};
 
 use crate::boxes::BoxShape;
 use crate::stroke::{E, Kind, N, S, StrokeMap, W};
@@ -13,17 +13,25 @@ use crate::wire::{EndKind, Wire, WireEnd};
 /// A crossing is two nodes, one per axis; every other cell is one node.
 type Node = (Pos, u8);
 
+/// What a cell is to the tracer, as bits of [`Cells`].
+const BORDER: u8 = 1;
+const PORT: u8 = 2;
+/// A node of the cell is in a wire already. One that owns only north and
+/// south has a bit of its own, which keeps a crossing's two apart.
+const SEEN: u8 = 4;
+const SEEN_UPRIGHT: u8 = 8;
+
 struct Tracer<'a> {
     strokes: &'a StrokeMap,
-    /// Box perimeters, slipped border cells and divider rows: strokes that
-    /// are never wire.
-    border: HashSet<Pos>,
-    ports: HashSet<Pos>,
+    /// `BORDER` on box perimeters, slipped border cells and divider rows:
+    /// strokes that are never wire. `PORT` on ports. `SEEN` and
+    /// `SEEN_UPRIGHT` on wires, as they are found.
+    cells: Cells<u8>,
 }
 
 impl Tracer<'_> {
     fn is_wire(&self, p: Pos) -> bool {
-        self.strokes.get(p).is_some() && !self.border.contains(&p)
+        self.strokes.get(p).is_some() && self.cells.get(p) & BORDER == 0
     }
 
     /// The node of wire cell `p` that owns direction `d`.
@@ -44,13 +52,22 @@ impl Tracer<'_> {
         (back && self.is_wire(q)).then(|| self.node(q, d.opposite()))
     }
 
-    fn wire(&self, start: Node, seen: &mut HashSet<Node>) -> Wire {
+    /// Marks a node as in a wire; false when it was already.
+    fn see(&mut self, (p, mask): Node) -> bool {
+        let bit = if mask == N | S { SEEN_UPRIGHT } else { SEEN };
+        let cell = self.cells.get_mut(p);
+        let new = *cell & bit == 0;
+        *cell |= bit;
+        new
+    }
+
+    /// The wire through `start`, a node just seen.
+    fn wire(&mut self, start: Node) -> Wire {
         let mut nodes = vec![start];
         let mut pending = vec![start];
-        seen.insert(start);
         while let Some(n) = pending.pop() {
             for d in Dir::ALL {
-                if let Some(m) = self.joined(n, d).filter(|&m| seen.insert(m)) {
+                if let Some(m) = self.joined(n, d).filter(|&m| self.see(m)) {
                     nodes.push(m);
                     pending.push(m);
                 }
@@ -77,7 +94,7 @@ impl Tracer<'_> {
                     continue;
                 }
                 let kind = match p.step(d) {
-                    Some(q) if self.ports.contains(&q) => EndKind::Port(q),
+                    Some(q) if self.cells.get(q) & PORT != 0 => EndKind::Port(q),
                     Some(q) if self.strokes.get(q).is_some() => EndKind::Blocked,
                     _ => EndKind::Open,
                 };
@@ -111,17 +128,18 @@ pub(crate) fn trace(
     boxes: &[BoxShape],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<Wire> {
-    let mut border = HashSet::new();
+    let mut cells = Cells::default();
+    let mut mark = |p: Pos, bit: u8| *cells.get_mut(p) |= bit;
     for b in boxes {
-        border.extend(perimeter(b.rect));
+        perimeter(b.rect).for_each(|p| mark(p, BORDER));
         // A slipped cell is border drawn out of place, not a wire.
-        border.extend(b.slips.iter().map(|s| s.at));
+        b.slips.iter().for_each(|s| mark(s.at, BORDER));
         for d in &b.dividers {
-            border.extend((b.rect.left..=b.rect.right).map(|col| Pos::new(d.row, col)));
+            (b.rect.left..=b.rect.right).for_each(|col| mark(Pos::new(d.row, col), BORDER));
         }
+        b.ports.iter().for_each(|p| mark(p.pos, PORT));
     }
-    let ports = boxes.iter().flat_map(|b| b.ports.iter().map(|p| p.pos)).collect();
-    let tracer = Tracer { strokes, border, ports };
+    let mut tracer = Tracer { strokes, cells };
 
     // Where two borders cross, the boxes overlap; that is `S001`, not a wire.
     let mut on_border: BTreeMap<Pos, usize> = BTreeMap::new();
@@ -134,7 +152,6 @@ pub(crate) fn trace(
         diagnostics.push(Diagnostic::new(p, "S011", "crossing on a box border"));
     }
 
-    let mut seen = HashSet::new();
     let mut wires = Vec::new();
     for row in 0..grid.height() {
         for col in 0..grid.row(row).len() {
@@ -144,8 +161,8 @@ pub(crate) fn trace(
             }
             for d in [Dir::E, Dir::S] {
                 let start = tracer.node(p, d);
-                if !seen.contains(&start) {
-                    wires.push(tracer.wire(start, &mut seen));
+                if tracer.see(start) {
+                    wires.push(tracer.wire(start));
                 }
             }
         }
