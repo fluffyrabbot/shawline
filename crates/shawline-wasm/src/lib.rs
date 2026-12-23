@@ -600,6 +600,10 @@ pub fn trace(src: &str) -> Object {
 // - `{ kind: "extract", picks, name }`, where `picks` is an array of cells
 // - `{ kind: "restyle", corner, rounded }`, `{ kind: "fix", at }`,
 //   `{ kind: "add_default_arm", corner }`
+// - `{ kind: "tidy" }` and `{ kind: "inline", at }`, automatic layout
+//   (`shawline_edit::tidy`, `shawline_edit::inline`): Studio's Tidy and
+//   Inline. A tidied sheet's map finds parts by what they join, since
+//   nothing keeps its place
 //
 // Cells are `{ row, col }` and rectangles `{ top, left, bottom, right }`.
 // A guard or port name the edit leaves out is `null`. `edit_object` writes
