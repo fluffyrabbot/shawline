@@ -596,6 +596,7 @@ version = "0.0.1"
 dependencies = [
  "shawline-doc",
  "shawline-grid",
+ "shawline-route",
  "shawline-shape",
  "shawline-syntax",
  "shawline-vm",
@@ -686,6 +687,13 @@ dependencies = [
  "shawline-syntax",
  "shawline-vm",
  "shawline-word",
+]
+
+[[package]]
+name = "shawline-route"
+version = "0.0.1"
+dependencies = [
+ "shawline-grid",
 ]
 
 [[package]]

@@ -27,9 +27,9 @@ use shawline_vm::bytecode::Prim;
 use crate::canon::{Sheets, tidy};
 use crate::BoxKind;
 use crate::model::{Model, Sink, Source, Term, no_sink, no_source};
-use crate::router::{self, BEND, BUDGET, CLEARANCE, Cell, Found, LATE, Miss, Start, TEE, TEE_AT, Terrain, toward};
+use shawline_route::{BEND, BUDGET, CLEARANCE, Cell, Found, LATE, Miss, Start, TEE, TEE_AT, Terrain, toward};
 use crate::sheet::{glyph, keep_clear};
-use crate::{Blockage, Candidate, Placed, Refusal, RefusalKind};
+use crate::{Blockage, Candidate, Placed, Refusal, RefusalKind, refusal_kind};
 
 /// The most ports `place_node` draws on one side.
 const MAX_PORTS: u16 = 16;
@@ -720,7 +720,7 @@ fn draw(canvas: &mut Canvas, wiring: &Wiring, path: &[Pos]) {
 
 fn search_from_sink(wiring: &Wiring, sink: &Sink) -> Result<Found, Miss> {
     let start = Start { pos: sink.at, heading: Some(sink.dir.opposite()), straight: true };
-    let found = router::search(wiring, start, &mut { BUDGET })?;
+    let found = shawline_route::search(wiring, start, &mut { BUDGET })?;
     if found.path.len() < 3 { Err(Miss::NoPath) } else { Ok(found) }
 }
 
@@ -765,7 +765,7 @@ pub(crate) fn connect(doc: &Doc, from: Pos, to: Pos) -> Result<Doc, Refusal> {
             Miss::NoPath => format!("no free path for a wire from {name}; move them closer"),
             Miss::GaveUp => format!("the search for a wire from {name} gave up; move them closer"),
         };
-        Refusal::new(to, miss.kind(), why)
+        Refusal::new(to, refusal_kind(miss), why)
     })?;
     let mut canvas = Canvas::new(grid);
     draw(&mut canvas, &wiring, &found.path);
@@ -847,8 +847,8 @@ fn extend(sheets: &Sheets, from: Pos, to: Pos) -> Option<Result<Doc, Refusal>> {
         let wiring = Wiring::new(&model, &source, Some(&sink));
         let terrain = Extension { wiring, end: end.pos, facing: end.facing };
         let start = Start { pos: sink.at, heading: Some(sink.dir.opposite()), straight: true };
-        let found = router::search(&terrain, start, &mut { BUDGET }).map_err(|miss| {
-            Refusal::new(to, miss.kind(), "no free path from this end to the arrowhead; move what's in the way")
+        let found = shawline_route::search(&terrain, start, &mut { BUDGET }).map_err(|miss| {
+            Refusal::new(to, refusal_kind(miss), "no free path from this end to the arrowhead; move what's in the way")
         })?;
         let mut canvas = Canvas::new(grid);
         draw(&mut canvas, &terrain.wiring, &found.path);
@@ -884,7 +884,7 @@ pub(crate) fn join(canvas: &mut Canvas, model: &Model, source: &Source, sink: &S
     let wiring = Wiring::new(model, source, Some(sink));
     let found = search_from_sink(&wiring, sink).map_err(|miss| {
         let why = format!("no free path to {}; move what's in the way", source.name);
-        Refusal::new(sink.at, miss.kind(), why)
+        Refusal::new(sink.at, refusal_kind(miss), why)
     })?;
     draw(canvas, &wiring, &found.path);
     Ok(())
@@ -939,7 +939,7 @@ fn polyline(model: &Model, source: &Source, release: &Release) -> Option<crate::
                 return None;
             }
             let start = Start { pos: *to, heading: None, straight: false };
-            (router::search(&wiring, start, &mut { BUDGET }).ok()?, wiring.wire.is_some())
+            (shawline_route::search(&wiring, start, &mut { BUDGET }).ok()?, wiring.wire.is_some())
         }
     };
     let (found, joins_wire) = found;
@@ -1009,7 +1009,7 @@ pub(crate) fn preview(doc: &Doc, anchor: crate::Anchor, to: Pos) -> Option<crate
                     };
                     let terrain = Loose { wiring: Wiring::new(&model, &stand_in, Some(&sink)), to };
                     let start = Start { pos: sink.at, heading: Some(sink.dir.opposite()), straight: true };
-                    let found = router::search(&terrain, start, &mut { BUDGET }).ok()?;
+                    let found = shawline_route::search(&terrain, start, &mut { BUDGET }).ok()?;
                     let path: Vec<Pos> = found.path.into_iter().rev().collect();
                     let back: Option<Vec<Pos>> = path.iter().map(|&p| sheets.back(sink.scope.0, p)).collect();
                     return Some(crate::Preview { path: back?, joins_wire: false });

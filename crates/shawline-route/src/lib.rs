@@ -1,48 +1,49 @@
 //! The wire router: a best-first search over grid cells, costed by the
-//! formatter's aesthetics (SPEC §11–§12).
+//! formatter's aesthetics (SPEC §11–§12). Studio's edits and automatic
+//! layout share it, so a wire drawn either way follows the same preferences.
 //!
 //! The search is generic over a [`Terrain`], which says what each cell is
-//! and where the route may end. [`crate::route`] runs it over a plain sheet;
-//! the move gesture runs it with goals on the wire it is reconnecting.
+//! and where the route may end. Studio's route gesture runs it over a plain
+//! sheet; its move gesture runs it with goals on the wire it is reconnecting.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
 use shawline_grid::{Dir, Pos};
 
-use crate::{Blockage, RefusalKind};
-
 /// Every cost is in half cells, so clearance can cost less than a cell.
 ///
 /// Each cell a wire takes.
-pub(crate) const CELL: u32 = 2;
+pub const CELL: u32 = 2;
 /// Each bend: three cells, so a straight run wins over a short jog.
-pub(crate) const BEND: u32 = 6;
+pub const BEND: u32 = 6;
 /// Each crossing of an existing wire: thirty cells. SPEC §12 lints more
 /// than two crossings in a definition, so a detour is nearly always better.
-pub(crate) const CROSS: u32 = 60;
+pub const CROSS: u32 = 60;
 /// Each neighbouring stroke (a box border or another wire): half a cell.
-pub(crate) const CLEARANCE: u32 = 1;
+pub const CLEARANCE: u32 = 1;
 /// A new fan-out point on an existing wire.
-pub(crate) const TEE: u32 = 4;
+pub const TEE: u32 = 4;
 /// Where a new fan-out point goes on a source's wire, in cells from the
 /// source: two strokes in, as the corpus draws fan-out (`──┬───▶` over
 /// `└───▶`).
-pub(crate) const TEE_AT: u32 = 2;
+pub const TEE_AT: u32 = 2;
 /// Each cell a new fan-out point lies from [`TEE_AT`]: a cell and a half,
 /// more than a branch's own cell costs, so a branch leaves its wire as near
 /// the source as open ground allows, and its straight run is long enough
 /// for inline nodes.
-pub(crate) const LATE: u32 = 3;
+pub const LATE: u32 = 3;
 /// Most search states one edit expands before giving up, over all its
 /// searches. A sheet's interior is a few thousand cells, four headings
 /// each, so this is several sheets' worth.
-pub(crate) const BUDGET: usize = 40_000;
+pub const BUDGET: usize = 40_000;
 
 /// What a cell means to a new wire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Cell {
+pub enum Cell {
+    /// Open ground.
     Free,
+    /// A cell the route can't enter.
     Blocked,
     /// A straight wire line the route may cross at right angles; `true`
     /// when the line is horizontal.
@@ -50,7 +51,7 @@ pub(crate) enum Cell {
 }
 
 /// The ground a search runs over.
-pub(crate) trait Terrain {
+pub trait Terrain {
     /// What `p` is. Anything outside the search area is [`Cell::Blocked`].
     fn cell(&self, p: Pos) -> Cell;
 
@@ -69,7 +70,8 @@ pub(crate) trait Terrain {
 
 /// Where a search starts.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Start {
+pub struct Start {
+    /// The cell the route starts from.
     pub pos: Pos,
     /// The direction the route is already travelling, if any.
     pub heading: Option<Dir>,
@@ -79,28 +81,19 @@ pub(crate) struct Start {
 
 /// Why a search found no route.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Miss {
+pub enum Miss {
     /// Every reachable state was tried: no route exists.
     NoPath,
     /// The budget ran out first: a route may exist.
     GaveUp,
 }
 
-impl Miss {
-    /// The kind of refusal a miss makes: no path means no room.
-    pub(crate) fn kind(self) -> RefusalKind {
-        match self {
-            Miss::NoPath => RefusalKind::Blocked(Blockage::NoRoom),
-            Miss::GaveUp => RefusalKind::GaveUp,
-        }
-    }
-}
-
 /// A route the search found.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Found {
+pub struct Found {
     /// From the start to the goal, both included.
     pub path: Vec<Pos>,
+    /// What the route cost, in half cells.
     pub cost: u32,
 }
 
@@ -118,7 +111,7 @@ type Key = (Pos, Option<Dir>, bool);
 /// expanded takes one from `budget`, which an edit shares between all its
 /// searches. Ties go to the route found first, so the result is
 /// deterministic.
-pub(crate) fn search(
+pub fn search(
     terrain: &impl Terrain,
     start: Start,
     budget: &mut usize,
@@ -192,7 +185,7 @@ pub(crate) fn search(
 }
 
 /// The direction from `a` to its neighbour `b`.
-pub(crate) fn toward(a: Pos, b: Pos) -> Dir {
+pub fn toward(a: Pos, b: Pos) -> Dir {
     match (b.row.cmp(&a.row), b.col.cmp(&a.col)) {
         (std::cmp::Ordering::Less, _) => Dir::N,
         (std::cmp::Ordering::Greater, _) => Dir::S,

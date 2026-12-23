@@ -19,9 +19,9 @@ use shawline_shape::{Diagram, EndKind, PortKind};
 
 use crate::canon::{Sheets, tidy};
 use crate::check::{DIAGNOSTICS, Shift, same};
-use crate::router::{self, BEND, BUDGET, CLEARANCE, Cell, Found, Miss, Start, TEE, Terrain, toward};
+use shawline_route::{BEND, BUDGET, CLEARANCE, Cell, Found, Miss, Start, TEE, Terrain, toward};
 use crate::sheet::{across, borders, glyph, is_corner, keep_clear, perimeter, text_cells};
-use crate::{Blockage, Refusal, RefusalKind};
+use crate::{Blockage, Refusal, RefusalKind, refusal_kind};
 
 /// Using a cell of another pending wire's chain: it may want it back.
 const OTHER_CHAIN: u32 = 2;
@@ -715,7 +715,7 @@ impl<'a> Mover<'a> {
                         .to_owned()
                 }
             };
-            return Err(Refusal::new(end.port, miss.kind(), reason));
+            return Err(Refusal::new(end.port, refusal_kind(miss), reason));
         };
         Ok(work.render())
     }
@@ -749,7 +749,7 @@ impl<'a> Mover<'a> {
                 usable_from: usable_from(end, &work, &self.footprint, &targets),
             };
             let start = Start { pos: end.new_port, heading: Some(end.side), straight: true };
-            let found = router::search(&terrain, start, budget).map_err(|miss| (i, miss))?;
+            let found = shawline_route::search(&terrain, start, budget).map_err(|miss| (i, miss))?;
             total += found.cost;
             let drawn = apply(&mut work, end, &found);
             wires.get_mut(&end.wire).expect("every end's wire is tracked").extend(drawn);

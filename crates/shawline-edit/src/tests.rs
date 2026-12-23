@@ -3,7 +3,7 @@
 use shawline_doc::Doc;
 use shawline_grid::{Dir, Pos};
 
-use crate::router::{self, BUDGET, CELL, Cell, Miss, Start, Terrain};
+use shawline_route::{BUDGET, CELL, Cell, Miss, Start, Terrain};
 use text::{move_box, route};
 
 /// The edits over plain text, as these tests were written before edits took
@@ -133,8 +133,8 @@ fn route_gives_up_within_its_budget() {
         }
     }
     let start = Start { pos: Pos::new(0, 0), heading: None, straight: false };
-    assert_eq!(router::search(&Corridor, start, &mut 3), Err(Miss::GaveUp));
-    assert!(router::search(&Corridor, start, &mut { BUDGET }).is_ok());
+    assert_eq!(shawline_route::search(&Corridor, start, &mut 3), Err(Miss::GaveUp));
+    assert!(shawline_route::search(&Corridor, start, &mut { BUDGET }).is_ok());
     // A boxed-in cell has no route at all.
     let walled = "┌───┐\n│   │\n└───┘\n      \n";
     assert_eq!(route(walled, Pos::new(1, 2), Pos::new(3, 0)), None);

@@ -39,7 +39,6 @@ mod repair;
 mod restyle;
 mod retext;
 mod room;
-mod router;
 mod sheet;
 mod wiring;
 
@@ -51,7 +50,7 @@ use shawline_grid::{Code, Dir, Grid, Pos, Rect};
 use shawline_shape::{BoxShape, Diagram};
 pub use shawline_shape::structure::Mapping;
 
-use router::{BUDGET, CELL, CLEARANCE, Cell, Start, Terrain};
+use shawline_route::{BUDGET, CELL, CLEARANCE, Cell, Miss, Start, Terrain};
 
 /// Why an edit was refused. The sheet is unchanged.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,6 +138,14 @@ impl RefusalKind {
     }
 }
 
+/// The kind of refusal a router miss makes: no path means no room.
+fn refusal_kind(miss: Miss) -> RefusalKind {
+    match miss {
+        Miss::NoPath => RefusalKind::Blocked(Blockage::NoRoom),
+        Miss::GaveUp => RefusalKind::GaveUp,
+    }
+}
+
 impl fmt::Display for RefusalKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
@@ -199,7 +206,7 @@ pub fn route(doc: &Doc, from: Pos, to: Pos) -> Option<Vec<Pos>> {
         return Some(vec![from]);
     }
     let start = Start { pos: from, heading: None, straight: false };
-    router::search(&sheet, start, &mut { BUDGET }).ok().map(|found| found.path)
+    shawline_route::search(&sheet, start, &mut { BUDGET }).ok().map(|found| found.path)
 }
 
 // ---------------------------------------------------------------------------
