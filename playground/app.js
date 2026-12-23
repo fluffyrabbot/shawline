@@ -2513,7 +2513,8 @@ function saveDraft() {
     storageWarned = false;
   } else if (!storageWarned) {
     storageWarned = true;
-    note("Couldn’t save a draft: browser storage is full or off. Edits last until you leave.");
+    // Said once, so after whatever else this edit says in the note.
+    queueMicrotask(() => note("Couldn’t save a draft: browser storage is full or off. Edits last until you leave."));
   }
   showEdited();
 }
