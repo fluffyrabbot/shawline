@@ -84,7 +84,9 @@ impl Canvas {
     /// the canvas, a cell entered from each of four sides, straight on or
     /// not, so that a wire across a large definition isn't given up on
     /// while a route exists. At least `BUDGET`, and at most four times it,
-    /// which bounds a search's time and memory.
+    /// which bounds a search's time and memory. A search spends only what
+    /// it needs, and one back to a source needs little (`toward_source`),
+    /// so the cap is reached only on a canvas of over 200 000 cells.
     fn budget(&self) -> usize {
         let cells = self.occ.len() * self.occ.first().map_or(0, Vec::len);
         (8 * cells + 1).clamp(BUDGET, 4 * BUDGET)
@@ -254,7 +256,8 @@ pub(crate) fn loosened(d: &Def, notes: &[(Option<usize>, &str)], mut spacing: Sp
     let mut tries = 0;
     loop {
         match definition(&d, &notes, spacing) {
-            Err(_) if tries < 2 => {
+            // A wider spacing only lengthens a wire whose search gave up.
+            Err(Fault::NoPath) if tries < 2 => {
                 tries += 1;
                 spacing = spacing.wider();
             }
@@ -580,9 +583,13 @@ impl Builder {
         };
         jobs.sort_by_key(|j| (span(j), j.net));
         // A wire that finds no path is ripped up with everything routed so
-        // far, and the wiring starts again with it among the first.
+        // far, and the wiring starts again with it among the first. A
+        // search gives up only at the budget's cap, on a canvas of over
+        // 200 000 cells: one rip-up may shorten its route, but more would
+        // repeat that cost for little chance.
         let reserved = self.canvas.occ.clone();
         let mut first: Vec<usize> = Vec::new();
+        let mut gave_up = false;
         for attempt in 0.. {
             let order: Vec<usize> = first.iter().copied().chain((0..jobs.len()).filter(|k| !first.contains(k))).collect();
             let mut failed = None;
@@ -594,8 +601,11 @@ impl Builder {
             }
             match failed {
                 None => break,
-                Some((_, fault)) if attempt == RETRIES => return Err(fault),
-                Some((k, _)) => {
+                Some((_, fault)) if attempt == RETRIES || (gave_up && matches!(fault, Fault::GaveUp)) => {
+                    return Err(fault);
+                }
+                Some((k, fault)) => {
+                    gave_up |= matches!(fault, Fault::GaveUp);
                     self.canvas.occ = reserved.clone();
                     first.retain(|&f| f != k);
                     first.insert(0, k);
@@ -636,6 +646,12 @@ impl Builder {
             }
             match self.route_in(j, sinks) {
                 Ok(()) => return Ok(()),
+                // Another order would search as far again; the rip-up in
+                // `wire` tries once more.
+                Err(Fault::GaveUp) => {
+                    self.canvas.occ = saved;
+                    return Err(Fault::GaveUp);
+                }
                 Err(f) => {
                     self.canvas.occ = saved.clone();
                     fault = f;
