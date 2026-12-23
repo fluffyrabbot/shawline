@@ -522,11 +522,20 @@ test("each job keeps its own kill timer, which a newer request never resets", ()
   assert.equal(second.terminated, true);
 });
 
+test("Flight.stop ends the worker and settles nothing, and the next job finds a fresh one", () => {
+  const f = fakeFlight();
+  f.trace(1);
+  f.flight.stop();
+  assert.deepEqual([f.settled.length, f.workers[0].terminated, f.workers.length, f.timers.size], [0, true, 2, 0]);
+  f.trace(2);
+  assert.deepEqual([f.workers[1].posted, f.workers.length], [[2], 2]);
+});
+
 test("a panicked worker is retired; cancel drops what was asked; a broken worker drops the queue", () => {
   const f = fakeFlight(() => 1);
   f.trace(1);
   f.answer(f.workers[0], 1, { failed: "unreachable" });
-  assert.equal(f.workers[0].terminated, true);
+  assert.deepEqual([f.workers[0].terminated, f.workers.length], [true, 2], "and replaced at once");
   assert.equal(f.settled[0][1].failed, "unreachable");
   f.trace(1);
   f.trace(1);

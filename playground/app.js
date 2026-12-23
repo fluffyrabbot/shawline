@@ -2287,19 +2287,11 @@ function runProgram() {
 
 function finish(job, result) {
   setRunning(false);
-  if (result.timedOut) {
-    runner.warm();
-    return say(`Stopped after ${RUN_LIMIT_MS / 1000} seconds.`);
-  }
+  if (result.timedOut) return say(`Stopped after ${RUN_LIMIT_MS / 1000} seconds.`);
   if (result.broken !== undefined) {
-    // The next Run starts a fresh worker; starting one here could loop on
-    // a module that never loads.
     return say(`The runner failed${result.broken ? ` (${result.broken})` : ""}. Run starts a fresh one.`, "failure");
   }
-  if (result.failed) {
-    runner.warm();
-    return say(`The runner crashed (${result.failed}). It has been restarted.`, "failure");
-  }
+  if (result.failed) return say(`The runner crashed (${result.failed}). It has been restarted.`, "failure");
   if (result.error) {
     // The wasm text is zero-based, as in every dump; the page counts from
     // one, like the diagnostics and the CLI's report.
@@ -2328,7 +2320,6 @@ function finish(job, result) {
 
 function stop(message) {
   runner.stop();
-  runner.warm();
   setRunning(false);
   say(message);
 }
