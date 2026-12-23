@@ -28,11 +28,11 @@ fn sheets() -> Vec<(String, String)> {
     found
 }
 
-/// rows, cols, area, bends, crossings, worst bends, lints.
+/// rows, cols, area, wire cells, bends, crossings, worst bends, lints.
 fn cells(s: &Score) -> String {
     format!(
-        "{:>4} {:>4} {:>6} {:>5} {:>5} {:>5} {:>5}",
-        s.rows, s.cols, s.area, s.bends, s.crossings, s.worst_bends, s.lints
+        "{:>4} {:>4} {:>6} {:>5} {:>5} {:>5} {:>5} {:>5}",
+        s.rows, s.cols, s.area, s.wire_cells, s.bends, s.crossings, s.worst_bends, s.lints
     )
 }
 
@@ -48,7 +48,10 @@ fn add(total: &mut Score, s: &Score) {
 }
 
 fn main() {
-    let head = format!("{:>4} {:>4} {:>6} {:>5} {:>5} {:>5} {:>5}", "rows", "cols", "area", "bends", "cross", "worst", "lints");
+    let head = format!(
+        "{:>4} {:>4} {:>6} {:>5} {:>5} {:>5} {:>5} {:>5}",
+        "rows", "cols", "area", "wire", "bends", "cross", "worst", "lints"
+    );
     println!("{:<34} {head}   │ {head}", "sheet (hand │ relayout)");
     let (mut hand, mut auto) = (Score::default(), Score::default());
     let mut both = 0;

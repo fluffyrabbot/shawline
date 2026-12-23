@@ -7,7 +7,9 @@
 //! Writes `<name>.before.svg`, `<name>.after.svg` and `<name>.after.shaw`
 //! for each sheet, `gen-<seed>.svg` and `.shaw` for the first N generated
 //! sheets (default 12), and `index.html`, which shows each pair with its
-//! scores. `--png` also writes a PNG of every SVG at 2× for reviewers.
+//! scores. Sheets are drawn with their readings, as Studio and `shawline
+//! render` show them; `--plain` leaves the readings out. `--png` also writes
+//! a PNG of every SVG at 2× for reviewers.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -17,13 +19,14 @@ use shawline_doc::Doc;
 use shawline_grid::Grid;
 use shawline_layout::generate::{self, Size};
 use shawline_layout::score::{Score, score};
-use shawline_render::{Theme, render};
+use shawline_render::{Theme, glosses, render, render_with};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let out = PathBuf::from(args.next().ok_or("usage: gallery <out-dir> [--png] [--generated N]")?);
     let rest: Vec<String> = args.collect();
     let png = rest.iter().any(|a| a == "--png");
+    let plain = rest.iter().any(|a| a == "--plain");
     let generated: u64 = rest
         .iter()
         .position(|a| a == "--generated")
@@ -57,14 +60,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if doc.has_errors() {
             continue;
         }
-        let before = svg(&text);
+        let before = svg(&text, plain);
         write(&out, &format!("{stem}.before.svg"), &before, png)?;
         let b = score(&doc).unwrap_or_default();
-        add(&mut before_total, &b);
         match shawline_layout::relayout(&doc) {
             Ok(after_text) => {
                 laid += 1;
-                let after = svg(&after_text);
+                // Totals compare only sheets both sides have.
+                add(&mut before_total, &b);
+                let after = svg(&after_text, plain);
                 write(&out, &format!("{stem}.after.svg"), &after, png)?;
                 std::fs::write(out.join(format!("{stem}.after.shaw")), &after_text)?;
                 let a = score(&Doc::new(after_text.as_str())).unwrap_or_default();
@@ -105,7 +109,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         match shawline_layout::draw(&sheet, &[]) {
             Ok(text) => {
                 let name = format!("gen-{seed}");
-                write(&out, &format!("{name}.svg"), &svg(&text), png)?;
+                write(&out, &format!("{name}.svg"), &svg(&text, plain), png)?;
                 std::fs::write(out.join(format!("{name}.shaw")), &text)?;
                 let s = score(&Doc::new(text.as_str())).unwrap_or_default();
                 writeln!(
@@ -123,10 +127,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn svg(text: &str) -> String {
-    match Grid::parse(text) {
-        Ok(grid) => render(&grid, Theme::LIGHT),
-        Err(_) => String::from("<svg xmlns=\"http://www.w3.org/2000/svg\"/>"),
+fn svg(text: &str, plain: bool) -> String {
+    let doc = Doc::new(text);
+    match doc.analysis() {
+        Ok((grid, diagram, sheet)) if !plain => {
+            render_with(grid, diagram, Theme::LIGHT, Some(&glosses(grid, diagram, sheet)))
+        }
+        _ => match Grid::parse(text) {
+            Ok(grid) => render(&grid, Theme::LIGHT),
+            Err(_) => String::from("<svg xmlns=\"http://www.w3.org/2000/svg\"/>"),
+        },
     }
 }
 
@@ -151,8 +161,8 @@ fn line(s: &Score) -> String {
 /// A score without its size, which doesn't add up across sheets.
 fn total(s: &Score) -> String {
     format!(
-        "area {}, {} bends (worst path {}), {} crossings, {} lints",
-        s.area, s.bends, s.worst_bends, s.crossings, s.lints
+        "area {}, {} wire cells, {} bends (worst path {}), {} crossings, {} lints",
+        s.area, s.wire_cells, s.bends, s.worst_bends, s.crossings, s.lints
     )
 }
 
