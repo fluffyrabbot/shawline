@@ -110,36 +110,38 @@ struct Node {
     goal: bool,
 }
 
-type Key = (Pos, Option<Dir>, bool);
+/// A search state in one word, which hashes in one step: its cell, the
+/// heading it was entered by (or none) and whether the next step must go
+/// straight on. A state's cell is on the sheet, whose rows and columns
+/// number far fewer than 2^30 each (a row that long wouldn't fit in
+/// memory), so no two states share a word.
+fn key(pos: Pos, heading: Option<Dir>, straight: bool) -> u64 {
+    const LIMIT: usize = 1 << 30;
+    assert!(pos.row < LIMIT && pos.col < LIMIT, "a route's cells are on the sheet");
+    let heading = heading.map_or(4, |d| d as u64);
+    ((pos.row as u64) << 34) | ((pos.col as u64) << 4) | (heading << 1) | u64::from(straight)
+}
 
-/// Hashes a [`Key`] by a multiply for each word in it, as rustc's FxHash
-/// does. std's hash resists keys chosen to collide, which costs more than
-/// the lookups here do. This one's order never varies, so it would hide code
-/// that depends on a map's order: look its map up, never iterate it.
+/// Hashes a [`key`] by one multiply, as rustc's FxHash does. std's hash
+/// resists keys chosen to collide, which costs more than the lookups here
+/// do. This one's order never varies, so it would hide code that depends on
+/// a map's order: look its map up, never iterate it.
 #[derive(Default)]
 struct KeyHasher(u64);
 
 impl Hasher for KeyHasher {
-    fn write_u64(&mut self, word: u64) {
-        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0xf135_7aea_2e62_a9c5);
-    }
-
-    fn write_usize(&mut self, n: usize) {
-        self.write_u64(n as u64);
-    }
-
-    fn write_u8(&mut self, n: u8) {
-        self.write_u64(n.into());
+    fn write_u64(&mut self, key: u64) {
+        // The product's best bits are its high ones, and the table indexes
+        // by the low ones.
+        self.0 = key.wrapping_mul(0xf135_7aea_2e62_a9c5).rotate_left(26);
     }
 
     fn write(&mut self, _: &[u8]) {
-        unreachable!("a key is hashed word by word");
+        unreachable!("a key is one u64");
     }
 
     fn finish(&self) -> u64 {
-        // The product's best bits are its high ones, and the table indexes
-        // by the low ones.
-        self.0.rotate_left(26)
+        self.0
     }
 }
 
@@ -259,8 +261,8 @@ fn explore(
         cost: 0,
         goal: false,
     }];
-    let mut best: HashMap<Key, u32, BuildHasherDefault<KeyHasher>> = HashMap::default();
-    best.insert((start.pos, start.heading, start.straight), 0);
+    let mut best: HashMap<u64, u32, BuildHasherDefault<KeyHasher>> = HashMap::default();
+    best.insert(key(start.pos, start.heading, start.straight), 0);
     // (rank, node): nodes are numbered in the order they are queued, so
     // ties go to the one queued first.
     let mut heap = BinaryHeap::new();
@@ -279,7 +281,7 @@ fn explore(
             return Ok(Found { path, cost });
         }
         let (pos, heading, straight) = (nodes[id].pos, nodes[id].heading, nodes[id].straight);
-        if best.get(&(pos, heading, straight)).is_some_and(|&b| b < cost) {
+        if best.get(&key(pos, heading, straight)).is_some_and(|&b| b < cost) {
             continue;
         }
         if *budget == 0 {
@@ -317,7 +319,7 @@ fn explore(
             if next.saturating_add(h(q)) > bound {
                 continue;
             }
-            let key = (q, Some(d), through);
+            let key = key(q, Some(d), through);
             if best.get(&key).is_some_and(|&b| b <= next) {
                 continue;
             }
