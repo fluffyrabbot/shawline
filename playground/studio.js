@@ -368,6 +368,7 @@ const HINTS = {
   text: "Enter edits it.",
   unnamed: "Enter names it.",
   parts: "M makes a definition of them; Shift-click adds or takes one away.",
+  call: "N inlines it: the body of the definition it calls takes its place.",
 };
 
 const NOUNS = { definition: "Definition", switch: "Switch", node: "Node", empty: "Empty box" };
@@ -420,6 +421,8 @@ export class Studio {
     this.scrub = null;
     /** `B`'s box being drawn from the keyboard: `{ from }`, its first corner, to the cursor. */
     this.sketch = null;
+    /** Tidy's and Inline's results on one revision: `{ base, results }`, each result by its edit. */
+    this.laid = null;
   }
 
   /** The text shown and edited: a held preview, or the editor's. */
@@ -542,6 +545,7 @@ export class Studio {
       what = `${what} of a port with no name`;
       hint = `${HINTS.unnamed} ${hint}`;
     }
+    if (this.callOf(target, view)) hint = `${hint} ${HINTS.call}`;
     return [`${what} at ${anchorOf(target).row + 1}:${anchorOf(target).col + 1}.`, about && `${about}.`, hint]
       .filter(Boolean)
       .join(" ");
@@ -815,6 +819,14 @@ export class Studio {
       case "f":
       case "F":
         this.repairHere();
+        return true;
+      case "t":
+      case "T":
+        this.tidy();
+        return true;
+      case "n":
+      case "N":
+        this.inline();
         return true;
       case "Enter": {
         const target = this.editable();
@@ -1270,6 +1282,117 @@ export class Studio {
     this.edit({ kind: how, axis, at: { ...this.cursor }, count: 1 });
   }
 
+  // Tidy and Inline: automatic layout. Each redraws much of the sheet, so
+  // its result is computed only when asked for (a hover, a focus or a
+  // press), kept for the revision it was made on, and shared by the ghost
+  // and the press.
+
+  /**
+   * Tidy's or Inline's result on the shown revision, as `apply` gives it,
+   * computed at most once per revision and edit. The studio keeps it: the
+   * caller frees nothing.
+   */
+  layout(edit) {
+    const base = this.text;
+    if (this.laid?.base !== base) {
+      this.forget();
+      this.laid = { base, results: new Map() };
+    }
+    const key = JSON.stringify(edit);
+    let result = this.laid.results.get(key);
+    if (!result) {
+      result = this.host.apply(this.doc(), edit);
+      this.laid.results.set(key, result);
+    }
+    return result;
+  }
+
+  /** The revision Tidy or Inline would make of the shown one, for a ghost, or null when it is refused. The studio keeps it. */
+  laidOut(edit) {
+    const result = this.layout(edit);
+    return result.ok ? result.doc : null;
+  }
+
+  /** Frees the kept results of Tidy and Inline. */
+  forget() {
+    for (const r of this.laid?.results.values() ?? []) {
+      if (!r.ok) continue;
+      r.map?.free();
+      r.doc.free();
+    }
+    this.laid = null;
+  }
+
+  /**
+   * Writes a kept layout result as one undo step, even when it was made on
+   * the formatted text: the edit redraws what formatting would have. The
+   * selection follows the map only when the map starts from the text shown.
+   */
+  laidDown(edit) {
+    const base = this.text;
+    const result = this.layout(edit);
+    this.laid.results.delete(JSON.stringify(edit));
+    const { text, map, tidied } = this.settle(result);
+    if (tidied) map?.free();
+    this.commit({ text, map: tidied ? null : map, tidied: false }, base);
+    return text;
+  }
+
+  /**
+   * T, or Tidy: draws the whole sheet afresh by automatic layout, the
+   * program unchanged, as one undo step. Refused (errors in the sheet, or
+   * one too large), the status line says why.
+   */
+  tidy() {
+    const edit = { kind: "tidy" };
+    const result = this.layout(edit);
+    if (!result.ok) return void this.host.status(result.reason, "refused");
+    if (result.doc.text === this.text) return void this.host.status("The sheet is already tidy.", "hint");
+    this.laidDown(edit);
+    this.host.status("Tidied the sheet: the program is unchanged.", "hint");
+    return true;
+  }
+
+  /**
+   * The call Inline takes, when `target` is one node calling a definition
+   * on the sheet, boxed or inline: `{ at, name }`, the cell that names it
+   * and the definition's name. Otherwise null.
+   */
+  callOf(target = this.selection, view = this.view()) {
+    const name = target?.kind === "box" && target.box.kind === "node" ? target.box.word?.content
+      : isPart(view, target) && target.text?.kind === "word" ? target.text.content
+      : null;
+    return name && this.doc().definition_names().includes(name) ? { at: partCell(target), name } : null;
+  }
+
+  /**
+   * N, or Inline: replaces the selected call with the body of the
+   * definition it calls, as one undo step; the definition goes when
+   * nothing calls it any more. Refused, the status line says why.
+   */
+  inline(target = this.selection) {
+    const call = this.callOf(target);
+    if (!call) {
+      const why = "N inlines a selected call of a definition on the sheet: select its node with ] or [.";
+      return void this.host.status(why, "hint");
+    }
+    const { at, name } = call;
+    const edit = { kind: "inline", at };
+    const result = this.layout(edit);
+    if (!result.ok) {
+      this.host.refused(result, null);
+      return false;
+    }
+    const before = this.doc().definition_names().length;
+    const text = this.laidDown(edit);
+    const gone = this.host.doc(text).definition_names().length < before;
+    this.host.status(
+      `Inlined ·${name}: its body runs where the call was${gone ? `, and ·${name} went, since nothing calls it now` : ""}.`,
+      "hint",
+    );
+    return true;
+  }
+
   // `W`: wiring from the keyboard.
 
   /**
@@ -1545,6 +1668,43 @@ export class RepairGhost {
   }
 }
 
+/**
+ * Tidy's and Inline's ghost, drawn as a repair's is: once the button has
+ * been hovered or focused for `GHOST_MS`, `enter(sheet)` asks `sheet()` for
+ * the revision the edit would leave (`Studio.laidOut`, computed then and
+ * kept by the studio, so this never frees it), or null when the edit would
+ * be refused, which the press says. `show(doc)` and `hide()` draw and
+ * remove it; `timers` stands in for the page's in tests.
+ */
+export class LayoutGhost {
+  constructor({ show, hide, timers = globalThis }) {
+    Object.assign(this, { show, hide, timers });
+    this.timer = null;
+    this.shown = false;
+  }
+
+  /** A Tidy or Inline button was hovered or focused. */
+  enter(sheet) {
+    this.leave();
+    this.timer = this.timers.setTimeout(() => {
+      this.timer = null;
+      const doc = sheet();
+      if (!doc) return;
+      this.shown = true;
+      this.show(doc);
+    }, GHOST_MS);
+  }
+
+  /** The pointer or the focus left it, it was pressed, or the sheet changed. */
+  leave() {
+    if (this.timer !== null) this.timers.clearTimeout(this.timer);
+    this.timer = null;
+    if (!this.shown) return;
+    this.hide();
+    this.shown = false;
+  }
+}
+
 /** Every key the drawing takes, for the `?` overlay. */
 export const KEYS = [
   ["] [", "Select the next or previous object"],
@@ -1554,6 +1714,8 @@ export const KEYS = [
   ["S", "Select from the cursor: arrow keys stretch a rectangle, Enter selects the nodes, switches and constants inside, Shift+Enter adds them"],
   ["M", "Make a definition of the selection: type its name, Enter makes it below the sheet and calls it here"],
   ["F", "Fix the diagnostic at the cursor, as its Fix button in Diagnostics does"],
+  ["T", "Tidy: draw the whole sheet afresh, the program unchanged, as the Tidy button does"],
+  ["N", "Inline the selected call: the body of the definition it calls takes its place, and the definition goes when nothing calls it"],
   ["Arrow keys", "Nudge a selected box, or move the cursor"],
   ["Enter", "Edit a selected text, or rename a selected node or definition"],
   ["W", "Wire a selected source or arrowhead: ] and [ pick an end, Enter connects. An arrowhead with no source in reach gets the palette of sources"],

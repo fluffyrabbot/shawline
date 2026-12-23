@@ -16,7 +16,7 @@ import { Flight } from "./flight.js";
 import { Layer } from "./layer.js";
 import {
   Studio, KEYS, SCRUB_PX, readView, badgeCell, anchorOf, sameTarget, keyOf, same, sourceAt, sinkAt, wireAt, boxAt,
-  portSpot, switchLike, portCounts, BoxTool, Marquee, RepairGhost, partAt, partsIn,
+  portSpot, switchLike, portCounts, BoxTool, Marquee, RepairGhost, LayoutGhost, partAt, partsIn,
 } from "./studio.js";
 import { Choices, offer, placing } from "./palette.js";
 import {
@@ -286,6 +286,7 @@ function changed() {
   // An edit is the next action, so a refusal shown before it is stale.
   showStatus();
   withdrawRoom();
+  layoutGhost?.leave();
   showOutputAge();
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(refresh, 120);
@@ -419,6 +420,8 @@ function problem(d, i, repair) {
 
 /** Made with the Studio, once the wasm package has loaded. */
 let repairGhost = null;
+/** Tidy's and Inline's ghost, made with the Studio. */
+let layoutGhost = null;
 
 function fixButton(repair, i) {
   const button = layer.say(el("button", "quiet fix"), repair.label);
@@ -1703,6 +1706,8 @@ function showInspector() {
     const actions = [];
     if (studio.removal(target)) actions.push(removeButton());
     if (studio.parts.length) actions.push(extractButton());
+    const call = studio.callOf(target);
+    if (call) actions.push(inlineButton(call));
     if (actions.length) {
       const row = el("div", "actions");
       row.append(...actions);
@@ -1714,6 +1719,8 @@ function showInspector() {
   const typing = inspector.contains(document.activeElement) && document.activeElement.matches(".field input")
     ? document.activeElement
     : null;
+  // An Inline button taken away while hovered never hears the pointer leave.
+  if (inspector.querySelector(".inline-call:hover, .inline-call:focus")) layoutGhost?.leave();
   inspector.replaceChildren(...parts);
   const field = typing && inspector.querySelector(".field input");
   if (field) {
@@ -1729,6 +1736,20 @@ function removeButton() {
   button.title = "Take the selection out of the drawing (Delete)";
   button.addEventListener("click", () => {
     studio.remove();
+    focusDrawing(false);
+  });
+  return button;
+}
+
+/** Inline, for a selected call of a definition on the sheet: `N` does the same. */
+function inlineButton({ at, name }) {
+  const button = el("button", "quiet inline-call", "Inline");
+  button.type = "button";
+  button.title = `Put the body of ·${name} in this node's place, laying out what calls it afresh. Hover to see it drawn (N)`;
+  ghostOn(button, () => studio.laidOut({ kind: "inline", at }));
+  button.addEventListener("click", () => {
+    layoutGhost.leave();
+    studio.inline();
     focusDrawing(false);
   });
   return button;
@@ -2338,6 +2359,27 @@ $("format").addEventListener("click", () => {
   note("Formatted.");
 });
 
+// Tidy and Inline (automatic layout): hovered or focused for a beat, the
+// button draws the sheet its edit would leave as a ghost, as a Fix button
+// does; pressed, it makes the edit as one undo step. The result is computed
+// on the first hover, focus or press, and kept for that revision.
+
+/** Draws `sheet()`'s revision as a ghost while `button` is hovered or focused. */
+function ghostOn(button, sheet) {
+  const enter = () => layoutGhost?.enter(sheet);
+  const leave = () => layoutGhost?.leave();
+  button.addEventListener("pointerenter", enter);
+  button.addEventListener("focus", enter);
+  button.addEventListener("pointerleave", leave);
+  button.addEventListener("blur", leave);
+}
+
+ghostOn($("tidy"), () => studio.laidOut({ kind: "tidy" }));
+$("tidy").addEventListener("click", () => {
+  layoutGhost?.leave();
+  studio?.tidy();
+});
+
 $("theme").addEventListener("click", () => {
   const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
   document.documentElement.dataset.theme = theme;
@@ -2686,6 +2728,7 @@ async function main() {
     $("note").textContent = "Didn’t load.";
     runButton.disabled = true;
     $("format").disabled = true;
+    $("tidy").disabled = true;
     for (const id of ["gallery-open", "share", "poster-open"]) $(id).disabled = true;
     console.error(e);
     return;
@@ -2722,18 +2765,18 @@ async function main() {
   boxTool = new BoxTool(studio, cellAt);
   marquee = new Marquee(studio, cellAt, boxTool);
   let ghost = null;
-  repairGhost = new RepairGhost({
-    trial: (edit) => studio.trial(edit),
-    show: (other) => {
-      ghost = sheetGhost(other);
-      ghost.classList.add("shown");
-      drawing.append(ghost);
-    },
-    hide: () => {
-      ghost?.remove();
-      ghost = null;
-    },
-  });
+  const show = (other) => {
+    ghost?.remove();
+    ghost = sheetGhost(other);
+    ghost.classList.add("shown");
+    drawing.append(ghost);
+  };
+  const hide = () => {
+    ghost?.remove();
+    ghost = null;
+  };
+  repairGhost = new RepairGhost({ trial: (edit) => studio.trial(edit), show, hide });
+  layoutGhost = new LayoutGhost({ show, hide });
   showInspector();
   // The page's own Shavian, marked in index.html, shows its readings too.
   layer.resay(document);

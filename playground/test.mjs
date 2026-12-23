@@ -2476,5 +2476,182 @@ test("every wave 3 gesture has a key in the ? overlay", () => {
   assert.match(KEYS.find(([k]) => k === "M")[1], /definition/);
 });
 
+// Tidy and Inline: automatic layout (shawline-layout), reached through
+// `apply` as `{ kind: "tidy" }` and `{ kind: "inline", at }`.
+
+const { LayoutGhost } = studioModule;
+/** A run as a reader sees it: the printed outputs, and the runtime error's code and message without its cell, which a redrawing moves. */
+const runOf = (src) => {
+  const r = shawline.run(src);
+  return { outputs: [...r.outputs], error: r.error?.replace(/^error \S+ /, "") ?? null };
+};
+const tidied = (src) => {
+  const result = shawline.apply(sheet(src), { kind: "tidy" });
+  assert.equal(result.ok, true, result.reason);
+  return result.doc.text;
+};
+const inlined = (src, at) => {
+  const result = shawline.apply(sheet(src), { kind: "inline", at });
+  assert.equal(result.ok, true, result.reason);
+  return result.doc.text;
+};
+const galleryTexts = () => JSON.parse(built("gallery.json")).map(({ sheet: name }) => [name, built(`examples/${name}.shaw`)]);
+
+test("apply reads tidy and inline, and refuses inline written wrong", () => {
+  assert.equal(shawline.apply(sheet(double), { kind: "tidy" }).ok, true);
+  assert.equal(shawline.apply(sheet(double), { kind: "inline", at: cell(14, 10) }).ok, true);
+  for (const [wrong, reason] of [
+    [{ kind: "inline" }, "the edit has no at"],
+    [{ kind: "inline", at: cell(-1, 3) }, "row is negative"],
+  ]) {
+    const refused = shawline.apply(sheet(double), wrong);
+    assert.deepEqual([refused.ok, refused.kind, refused.reason], [false, "target", reason], JSON.stringify(wrong));
+  }
+});
+
+test("Tidy succeeds on every gallery sheet, keeps its run, and draws canonical text that a second Tidy keeps", () => {
+  const entries = galleryTexts();
+  assert.ok(entries.length > 0);
+  for (const [name, src] of entries) {
+    const once = tidied(src);
+    assert.equal(sheet(once).formatted(), once, `${name}: formatting the tidied text changes nothing`);
+    assert.deepEqual(sheet(once).diagnostics().filter((d) => d.severity === "error"), [], name);
+    assert.deepEqual(runOf(once), runOf(src), `${name} runs the same`);
+    assert.deepEqual(sheet(once).definition_names(), sheet(src).definition_names(), `${name} keeps its definitions in order`);
+    assert.equal(tidied(once), once, `${name}: Tidy twice gives the same text`);
+  }
+});
+
+test("Tidy and Inline refuse a sheet with errors, naming the rule and a next step", () => {
+  const broken = corpus("93-arity.shaw");
+  for (const edit of [{ kind: "tidy" }, { kind: "inline", at: cell(0, 0) }]) {
+    const refused = shawline.apply(sheet(broken), edit);
+    assert.deepEqual([refused.ok, refused.kind], [false, "unreadable"], edit.kind);
+    assert.match(refused.reason, /errors.*Fix the errors first\.$/, edit.kind);
+  }
+});
+
+test("Inline of main's 𐑛𐑳𐑚𐑩𐑤 call in 03-double keeps 42 and takes the definition away", () => {
+  const text = inlined(double, cell(14, 10));
+  assert.deepEqual(runOf(text), { outputs: ["42"], error: null });
+  assert.deepEqual(sheet(text).definition_names(), ["𐑥𐑱𐑯"]);
+  assert.equal(sheet(text).formatted(), text);
+  // A primitive isn't a call of a definition on the sheet.
+  const refused = shawline.apply(sheet(double), { kind: "inline", at: cell(5, 12) });
+  assert.deepEqual([refused.ok, refused.kind], [false, "target"]);
+});
+
+pendingE3("Make definition then Inline gives back a sheet that runs the same, without the definition", EXTRACT, () => {
+  for (const [name, picks] of [
+    ["13-fanout.shaw", [cell(4, 10)]],
+    ["03-double.shaw", [cell(13, 8), cell(14, 2)]],
+  ]) {
+    const src = corpus(name);
+    const made = shawline.apply(sheet(src), { kind: "extract", picks, name: "𐑐𐑸𐑑" });
+    assert.equal(made.ok, true, made.reason);
+    const call = made.doc.boxes().find((b) => b.kind === "node" && b.word?.content === "𐑐𐑸𐑑");
+    assert.ok(call, `${name}: the extract calls ·𐑐𐑸𐑑`);
+    const back = inlined(made.doc.text, cell(call.top, call.left));
+    assert.deepEqual(runOf(back), runOf(src), name);
+    assert.deepEqual(sheet(back).definition_names(), sheet(src).definition_names(), name);
+  }
+});
+
+test("T tidies the sheet as one undo step, formatting included, says so, and Tidy is computed once per revision", () => {
+  const src = corpus("03-double-ascii.shaw");
+  const { studio, host, press } = studioOn(src);
+  const tidies = () => host.sent.filter((e) => e.kind === "tidy").length;
+  assert.equal(tidies(), 0, "nothing is laid out until asked");
+  const ghost = studio.laidOut({ kind: "tidy" });
+  assert.equal(ghost.text, tidied(src));
+  assert.equal(press("t"), true);
+  assert.equal(tidies(), 1, "the ghost's result is the one pressed");
+  assert.deepEqual(host.steps, [tidied(src)], "one undo step, though the sheet wasn't canonical");
+  assert.deepEqual(host.statuses.at(-1), ["Tidied the sheet: the program is unchanged.", "hint"]);
+  assert.deepEqual(runOf(host.current), runOf(src));
+  press("T");
+  assert.equal(host.steps.length, 1, "a tidy sheet is left as it is");
+  assert.deepEqual(host.statuses.at(-1), ["The sheet is already tidy.", "hint"]);
+  assert.equal(tidies(), 2, "a new revision is laid out once");
+  press("t");
+  assert.equal(tidies(), 2);
+});
+
+test("T on a sheet with errors writes nothing and says why in the status line", () => {
+  const { studio, host, press } = studioOn(corpus("93-arity.shaw"));
+  assert.equal(studio.laidOut({ kind: "tidy" }), null, "a refused Tidy has no ghost");
+  press("t");
+  assert.equal(host.steps.length, 0);
+  const [said, kind] = host.statuses.at(-1);
+  assert.equal(kind, "refused");
+  assert.match(said, /^This sheet has errors.*Fix the errors first\.$/);
+  assert.equal(host.sent.filter((e) => e.kind === "tidy").length, 1);
+});
+
+test("N inlines a selected call of a definition, as the inspector's Inline does, and says the definition went", () => {
+  const { studio, host, press, seek } = studioOn(double);
+  press("n");
+  assert.deepEqual([host.sent, host.statuses.at(-1)[0]], [[], "N inlines a selected call of a definition on the sheet: select its node with ] or [."]);
+  // A primitive's node is no call of a definition.
+  seek((s) => s.kind === "box" && s.box.word?.content === "𐑐");
+  assert.equal(studio.callOf(), null);
+  assert.doesNotMatch(studio.describe(), /N inlines/);
+  const call = seek((s) => s.kind === "box" && s.box.word?.content === "𐑛𐑳𐑚𐑩𐑤");
+  assert.deepEqual(JSON.parse(JSON.stringify(studio.callOf())), { at: cell(call.box.top, call.box.left), name: "𐑛𐑳𐑚𐑩𐑤" });
+  assert.match(studio.describe(), /N inlines it/);
+  assert.equal(press("N"), true);
+  assert.deepEqual(host.steps, [inlined(double, cell(13, 8))]);
+  assert.deepEqual(runOf(host.current), { outputs: ["42"], error: null });
+  assert.deepEqual(host.statuses.at(-1), ["Inlined ·𐑛𐑳𐑚𐑩𐑤: its body runs where the call was, and ·𐑛𐑳𐑚𐑩𐑤 went, since nothing calls it now.", "hint"]);
+});
+
+test("an inline node calling a definition is a call N takes, and the definition stays while another call is left", () => {
+  const src = corpus("05-inline.shaw");
+  const { studio, host, press, seek } = studioOn(src);
+  const word = seek((s) => s.kind === "source" && s.text?.content === "𐑛𐑳𐑚𐑩𐑤");
+  assert.deepEqual(JSON.parse(JSON.stringify(studio.callOf())), { at: cell(word.text.row, word.text.col), name: "𐑛𐑳𐑚𐑩𐑤" });
+  assert.equal(press("n"), true);
+  assert.equal(host.steps.length, 1, host.refusals[0]?.reason);
+  assert.deepEqual(runOf(host.current), runOf(src));
+  assert.deepEqual(sheet(host.current).definition_names(), ["𐑥𐑱𐑯", "𐑛𐑳𐑚𐑩𐑤"]);
+  assert.deepEqual(host.statuses.at(-1), ["Inlined ·𐑛𐑳𐑚𐑩𐑤: its body runs where the call was.", "hint"]);
+});
+
+test("a Tidy or Inline ghost is drawn after 150 ms of hover or focus from the kept result, which it never frees", () => {
+  const { studio, host } = studioOn(double);
+  const timers = new Map();
+  let ids = 0;
+  const shown = [];
+  let hidden = 0;
+  const ghost = new LayoutGhost({
+    show: (d) => shown.push(d.text),
+    hide: () => hidden++,
+    timers: { setTimeout: (fn, ms) => (timers.set(++ids, { fn, ms }), ids), clearTimeout: (id) => timers.delete(id) },
+  });
+  const wait = () => [...timers].forEach(([id, { fn }]) => (timers.delete(id), fn()));
+  const tidy = () => studio.laidOut({ kind: "tidy" });
+  ghost.enter(tidy);
+  assert.deepEqual([[...timers.values()].map((t) => t.ms), host.sent], [[GHOST_MS], []], "nothing is laid out before the beat");
+  ghost.leave();
+  wait();
+  assert.deepEqual([shown, host.sent], [[], []], "left before the beat, nothing is laid out or drawn");
+  ghost.enter(tidy);
+  wait();
+  assert.deepEqual(shown, [tidied(double)]);
+  ghost.leave();
+  assert.equal(hidden, 1);
+  assert.equal(tidy().text, tidied(double), "the kept revision outlives its ghost");
+  ghost.enter(() => studio.laidOut({ kind: "inline", at: cell(5, 12) }));
+  wait();
+  ghost.leave();
+  assert.deepEqual([shown.length, hidden], [1, 1], "a refused Inline has no ghost");
+  assert.equal(host.sent.length, 2);
+});
+
+test("T and N are in the ? overlay", () => {
+  assert.match(KEYS.find(([k]) => k === "T")?.[1] ?? "", /^Tidy/);
+  assert.match(KEYS.find(([k]) => k === "N")?.[1] ?? "", /^Inline/);
+});
+
 if (skipped) console.log(`${skipped} skipped until E1's, E2's or E3's work lands`);
 process.exit(failed ? 1 : 0);
