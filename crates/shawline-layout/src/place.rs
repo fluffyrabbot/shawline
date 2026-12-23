@@ -468,6 +468,8 @@ pub(crate) fn scope(scope: &Scope, param_reach: usize, spacing: Spacing, notes: 
         let gaps = constraints(&verts, &candidate, &segs, scope, &shapes, &attached, &vert_of, spacing, &ties);
         if let Some(t) = solve(verts.len(), &gaps) {
             let t = compact(align(t, &gaps, &segs, verts.len()), &gaps, &segs, verts.len());
+            let heights: Vec<usize> = verts.iter().map(|v| v.height).collect();
+            let t = settle(t, &gaps, &segs, &heights);
             tops = Some((t, candidate));
             break;
         }
@@ -719,7 +721,9 @@ fn constraints(
             if ties.contains(&(a, b)) {
                 continue;
             }
-            let mut gap = spacing.gap;
+            // Ports on a border may sit on consecutive rows.
+            let ports = matches!((verts[a].v, verts[b].v), (V::Result(_), V::Result(_)) | (V::Param(_), V::Param(_)));
+            let mut gap = if ports { 0 } else { spacing.gap };
             if verts[b].is_switch && verts[b].under != Some(a) {
                 gap += 2;
             }
@@ -884,6 +888,107 @@ fn align(top: Vec<usize>, gaps: &[Gap], segs: &[Seg], n: usize) -> Vec<usize> {
 /// Closes the gaps straightening leaves: moves each vertex up, with every
 /// vertex straight wire joins it to and everything that must stay below
 /// them, as far as the gaps allow without bending one more wire.
+/// Moves each set of rows joined by straight wires toward the rows its
+/// bent wires come from, when that shortens them without bending more or
+/// growing the drawing. A result left above its source comes back down to
+/// it.
+fn settle(top: Vec<usize>, gaps: &[Gap], segs: &[Seg], heights: &[usize]) -> Vec<usize> {
+    let n = heights.len();
+    let mut top: Vec<isize> = top.into_iter().map(|t| t as isize).collect();
+    let adj = adjacency(segs, n);
+    let at = |top: &[isize], s: &Seg| (top[s.a] + s.a_off, top[s.b] + s.b_off);
+    let bent = |top: &[isize]| {
+        segs.iter().filter(|s| s.weight > 0).filter(|s| {
+            let (a, b) = at(top, s);
+            a != b
+        })
+        .count()
+    };
+    let length = |top: &[isize]| {
+        segs.iter().filter(|s| s.weight > 0).map(|s| {
+            let (a, b) = at(top, s);
+            (a - b).abs()
+        })
+        .sum::<isize>()
+    };
+    let floor = top.iter().copied().min().unwrap_or(0);
+    let ceiling = (0..n).map(|v| top[v] + heights[v] as isize).max().unwrap_or(0);
+    for _ in 0..20 {
+        let mut moved = false;
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by_key(|&v| (std::cmp::Reverse(top[v]), v));
+        for v in order {
+            let mut set = vec![false; n];
+            set[v] = true;
+            let mut stack = vec![v];
+            while let Some(u) = stack.pop() {
+                for &i in &adj[u] {
+                    let s = &segs[i];
+                    let w = if s.a == u { s.b } else { s.a };
+                    let (a, b) = at(&top, s);
+                    if a == b && !set[w] {
+                        set[w] = true;
+                        stack.push(w);
+                    }
+                }
+            }
+            let members: Vec<usize> = (0..n).filter(|&u| set[u]).collect();
+            let lo = members.iter().map(|&u| top[u]).min().unwrap_or(0);
+            let hi = members.iter().map(|&u| top[u] + heights[u] as isize).max().unwrap_or(0);
+            // How far the set may move down (+) or up (-).
+            let down = gaps
+                .iter()
+                .filter(|g| set[g.a] && !set[g.b])
+                .map(|g| top[g.b] - top[g.a] - g.w)
+                .min()
+                .unwrap_or(isize::MAX)
+                .min(ceiling - hi);
+            let up = gaps
+                .iter()
+                .filter(|g| !set[g.a] && set[g.b])
+                .map(|g| top[g.b] - top[g.a] - g.w)
+                .min()
+                .unwrap_or(isize::MAX)
+                .min(lo - floor);
+            // Length is piecewise linear in the shift, so the best shift
+            // straightens some wire with one end in the set, or is a bound.
+            let mut shifts: Vec<isize> = segs
+                .iter()
+                .filter(|s| s.weight > 0 && set[s.a] != set[s.b])
+                .map(|s| {
+                    let (a, b) = at(&top, s);
+                    if set[s.a] { b - a } else { a - b }
+                })
+                .chain([down, -up])
+                .filter(|&d| d != 0 && d <= down && -d <= up)
+                .collect();
+            shifts.sort_by_key(|d| (d.abs(), *d));
+            shifts.dedup();
+            let (was_bent, was_long) = (bent(&top), length(&top));
+            let mut best: Option<(isize, Vec<isize>)> = None;
+            for d in shifts {
+                let mut tried = top.clone();
+                for &u in &members {
+                    tried[u] += d;
+                }
+                let long = length(&tried);
+                if bent(&tried) <= was_bent && long < was_long && best.as_ref().is_none_or(|(l, _)| long < *l) {
+                    best = Some((long, tried));
+                }
+            }
+            if let Some((_, t)) = best {
+                top = t;
+                moved = true;
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+    let min = top.iter().copied().min().unwrap_or(0);
+    top.into_iter().map(|t| (t - min) as usize).collect()
+}
+
 fn compact(top: Vec<usize>, gaps: &[Gap], segs: &[Seg], n: usize) -> Vec<usize> {
     let mut top: Vec<isize> = top.into_iter().map(|t| t as isize).collect();
     let mut succ = vec![Vec::new(); n];
