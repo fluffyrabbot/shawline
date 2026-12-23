@@ -44,6 +44,9 @@ pub(crate) struct Laid {
     pub param_rows: Vec<usize>,
     pub result_rows: Vec<usize>,
     pub items: Vec<Place>,
+    /// Where each note asked for went (row, column of its `※`), or `None`
+    /// when it belongs at the top of the body.
+    pub notes: Vec<Option<(usize, usize)>>,
 }
 
 #[derive(Clone, Debug)]
@@ -110,7 +113,7 @@ fn shape(item: &Item, attached: bool, spacing: Spacing) -> Shape {
 }
 
 fn switch(arms: &[crate::model::Arm], spacing: Spacing) -> SwitchShape {
-    let laid: Vec<Laid> = arms.iter().map(|a| scope(&a.scope, 1, spacing)).collect();
+    let laid: Vec<Laid> = arms.iter().map(|a| scope(&a.scope, 1, spacing, &[])).collect();
     let guard = |i: usize| arms[i].guard.as_ref().map_or(0, |(g, _)| char_width(g));
     let sel = if arms[0].guard.is_some() { guard(0) + 6 } else { 3 };
     let mut width = sel + 3;
@@ -193,6 +196,8 @@ enum V {
     Item(usize),
     /// A row held for net `.0` in a layer it passes.
     Dummy(usize),
+    /// Note `.0`'s row, right above the node it describes.
+    Note(usize),
 }
 
 struct Vert {
@@ -202,6 +207,8 @@ struct Vert {
     /// Its place in evaluation order, for ordering and ties.
     key: f64,
     is_switch: bool,
+    /// For a switch under its selector's source: that source's vertex.
+    under: Option<usize>,
 }
 
 /// One stretch of wire between neighbouring layers, as rows offset from
@@ -225,8 +232,10 @@ struct Gap {
 }
 
 /// Lays out `scope`. `param_reach` is the column where its parameters'
-/// wires start.
-pub(crate) fn scope(scope: &Scope, param_reach: usize, spacing: Spacing) -> Laid {
+/// wires start. Each note `(item, width)` gets a row of its own right
+/// above that item, unless the item is a switch, whose selector comes
+/// down from above.
+pub(crate) fn scope(scope: &Scope, param_reach: usize, spacing: Spacing, notes: &[(usize, usize)]) -> Laid {
     let n = scope.items.len();
     // Constants that sit right before the one arrowhead they feed.
     let mut attached: Vec<Option<(usize, usize)>> = vec![None; n];
@@ -239,7 +248,7 @@ pub(crate) fn scope(scope: &Scope, param_reach: usize, spacing: Spacing) -> Laid
             attached[c] = Some((b, k));
         }
     }
-    let shapes: Vec<Shape> =
+    let mut shapes: Vec<Shape> =
         scope.items.iter().enumerate().map(|(i, it)| shape(it, attached[i].is_some(), spacing)).collect();
     let rank: Vec<f64> = {
         let mut r = vec![0.0; n];
@@ -249,36 +258,70 @@ pub(crate) fn scope(scope: &Scope, param_reach: usize, spacing: Spacing) -> Laid
         r
     };
 
-    // Layers: parameters in 0, items from 1 by their longest path, sources
-    // pulled up to just before their first consumer, results last.
+    // Layers: parameters in 0, items from 1 by their longest path, results
+    // last. An attached constant sits in its consumer's channel, so it
+    // pushes nothing right. A switch whose selector comes from an item, and
+    // whose other inputs all come from earlier layers, sits in that item's
+    // layer below it, so the selector drops straight into its ▼.
     let succ = crate::model::successors(n, &scope.nets);
-    // An attached constant sits in its consumer's channel, so it pushes
-    // nothing right.
-    let mut layer = vec![1usize; n];
-    let mut has_pred = vec![false; n];
-    for &a in &scope.order {
-        if attached[a].is_some() {
-            continue;
-        }
-        for &b in &succ[a] {
-            layer[b] = layer[b].max(layer[a] + 1);
-            has_pred[b] = true;
-        }
-    }
-    for a in (0..n).rev() {
-        if !has_pred[a] && attached[a].is_none() {
-            if let Some(m) = succ[a].iter().map(|&b| layer[b]).min() {
-                layer[a] = layer[a].max(m.saturating_sub(1)).max(1);
+    let mut feeds: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+    let mut to_result = vec![false; n];
+    for net in &scope.nets {
+        if let End::Out(a, _) = net.from
+            && attached[a].is_none()
+        {
+            for t in &net.to {
+                match *t {
+                    End::In(b, k) => feeds[b].push((a, k)),
+                    End::Result(_) => to_result[a] = true,
+                    _ => {}
+                }
             }
         }
     }
-    let last = (0..n).filter(|&a| attached[a].is_none()).map(|a| layer[a]).max().unwrap_or(0) + 1;
+    let is_switch = |a: usize| matches!(shapes[a], Shape::Switch(_));
+    let mut layer = vec![1usize; n];
+    let mut under: Vec<Option<usize>> = vec![None; n];
+    for &b in &scope.order {
+        if attached[b].is_some() {
+            continue;
+        }
+        let mut other = 1;
+        let mut sel = None;
+        for &(a, k) in &feeds[b] {
+            if k == 0 && is_switch(b) {
+                sel = Some(a);
+            } else {
+                other = other.max(layer[a] + 1);
+            }
+        }
+        layer[b] = match sel {
+            Some(a) if other <= layer[a] => {
+                under[b] = Some(a);
+                layer[a]
+            }
+            Some(a) => other.max(layer[a] + 1),
+            None => other,
+        };
+    }
+    let mut last = (0..n).filter(|&a| attached[a].is_none()).map(|a| layer[a]).max().unwrap_or(0) + 1;
+    // Sources move right, to just before their first consumer.
+    for a in (0..n).rev() {
+        if attached[a].is_some() || !feeds[a].is_empty() || under.contains(&Some(a)) {
+            continue;
+        }
+        let first = succ[a].iter().map(|&b| layer[b]).chain(to_result[a].then_some(last)).min();
+        if let Some(m) = first {
+            layer[a] = layer[a].max(m.saturating_sub(1)).max(1);
+        }
+    }
+    last = (0..n).filter(|&a| attached[a].is_none()).map(|a| layer[a]).max().unwrap_or(0) + 1;
 
     let mut verts: Vec<Vert> = Vec::new();
     let mut vid_param = Vec::new();
     for p in 0..scope.params {
         vid_param.push(verts.len());
-        verts.push(Vert { v: V::Param(p), layer: 0, height: 1, key: p as f64, is_switch: false });
+        verts.push(Vert { v: V::Param(p), layer: 0, height: 1, key: p as f64, is_switch: false, under: None });
     }
     let mut vid_item = vec![usize::MAX; n];
     for a in 0..n {
@@ -290,13 +333,30 @@ pub(crate) fn scope(scope: &Scope, param_reach: usize, spacing: Spacing) -> Laid
                 height: shapes[a].height(),
                 key: rank[a],
                 is_switch: matches!(shapes[a], Shape::Switch(_)),
+                under: None,
             });
         }
     }
+    // Notes on one node stack right above it, in their order.
+    let mut note_vid: Vec<Option<usize>> = vec![None; notes.len()];
+    let mut chains: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (k, &(item, _)) in notes.iter().enumerate() {
+        let t = attached[item].map_or(item, |(b, _)| b);
+        if matches!(shapes[t], Shape::Switch(_)) {
+            continue;
+        }
+        note_vid[k] = Some(verts.len());
+        chains.entry(vid_item[t]).or_default().push(verts.len());
+        verts.push(Vert { v: V::Note(k), layer: layer[t], height: 1, key: rank[t] - 0.25, is_switch: false, under: None });
+    }
+    let ties: Vec<(usize, usize)> = chains
+        .iter()
+        .flat_map(|(&t, c)| c.windows(2).map(|w| (w[0], w[1])).chain(c.last().map(|&l| (l, t))))
+        .collect();
     let mut vid_result = Vec::new();
     for r in 0..scope.results {
         vid_result.push(verts.len());
-        verts.push(Vert { v: V::Result(r), layer: last, height: 1, key: r as f64, is_switch: false });
+        verts.push(Vert { v: V::Result(r), layer: last, height: 1, key: r as f64, is_switch: false, under: None });
     }
 
     // Segments, with a dummy in every layer a net passes.
@@ -325,14 +385,25 @@ pub(crate) fn scope(scope: &Scope, param_reach: usize, spacing: Spacing) -> Laid
         let mut chain = vec![(src, src_off)];
         for l in src_layer + 1..far {
             let d = verts.len();
-            verts.push(Vert { v: V::Dummy(ni), layer: l, height: 1, key: src_key + 0.5, is_switch: false });
+            verts.push(Vert { v: V::Dummy(ni), layer: l, height: 1, key: src_key + 0.5, is_switch: false, under: None });
             let (pa, po) = *chain.last().expect("the chain starts at the source");
             segs.push(Seg { net: ni, a: pa, a_off: po, b: d, b_off: 0, weight: 1 });
             chain.push((d, 0));
         }
         for (b, b_off, l) in sinks {
-            let (pa, po) = chain[l - src_layer - 1];
-            segs.push(Seg { net: ni, a: pa, a_off: po, b, b_off, weight: 1 });
+            // A selector from the switch's own layer weighs nothing: it
+            // comes down from above, never straight across.
+            let (pa, po) = chain[l.saturating_sub(src_layer + 1)];
+            // A parameter lines up with the first node it feeds rather than
+            // with a long wire, so inputs stay near the top.
+            let weight = if l == src_layer {
+                0
+            } else if src_layer == 0 && l == 1 && matches!(verts[b].v, V::Item(_)) {
+                2
+            } else {
+                1
+            };
+            segs.push(Seg { net: ni, a: pa, a_off: po, b, b_off, weight });
         }
     }
 
@@ -352,7 +423,17 @@ pub(crate) fn scope(scope: &Scope, param_reach: usize, spacing: Spacing) -> Laid
             None => vid_item[a],
         }
     };
-    let mut above: HashSet<(usize, usize)> = HashSet::new();
+    for b in 0..n {
+        if let Some(a) = under[b] {
+            verts[vid_item[b]].under = Some(vid_item[a]);
+        }
+    }
+    let mut above: HashSet<(usize, usize)> = ties.iter().copied().collect();
+    for b in 0..n {
+        if let Some(a) = under[b] {
+            above.insert((vid_item[a], vid_item[b]));
+        }
+    }
     for &(a, b) in &scope.before {
         let (va, vb) = (vert_of(a), vert_of(b));
         if va != vb && verts[va].layer == verts[vb].layer {
@@ -361,17 +442,62 @@ pub(crate) fn scope(scope: &Scope, param_reach: usize, spacing: Spacing) -> Laid
     }
 
     let ordered = order(&verts, &segs, layers.clone(), &above);
+    // Notes go right above their nodes whatever the sweeps did, and a
+    // switch right under its selector's source where that can be met.
+    let seat = |layers: &[Vec<usize>], switches: bool| -> Vec<Vec<usize>> {
+        layers
+            .iter()
+            .map(|l| {
+                let mut rest: Vec<usize> = l.iter().copied().filter(|&v| !matches!(verts[v].v, V::Note(_))).collect();
+                if switches {
+                    for v in rest.clone() {
+                        if let Some(p) = verts[v].under {
+                            rest.retain(|&u| u != v);
+                            let at = rest.iter().position(|&u| u == p).map_or(rest.len(), |i| i + 1);
+                            rest.insert(at, v);
+                        }
+                    }
+                }
+                rest.iter().flat_map(|v| chains.get(v).into_iter().flatten().copied().chain([*v])).collect()
+            })
+            .collect()
+    };
+    let candidates = [seat(&ordered, true), seat(&ordered, false), seat(&layers, true), seat(&layers, false)];
     let mut tops = None;
-    for candidate in [ordered, layers] {
-        let gaps = constraints(&verts, &candidate, &segs, scope, &shapes, &attached, &vert_of, spacing);
+    for candidate in candidates {
+        let gaps = constraints(&verts, &candidate, &segs, scope, &shapes, &attached, &vert_of, spacing, &ties);
         if let Some(t) = solve(verts.len(), &gaps) {
-            let t = align(t, &gaps, &segs, verts.len());
+            let t = compact(align(t, &gaps, &segs, verts.len()), &gaps, &segs, verts.len());
             tops = Some((t, candidate));
             break;
         }
-        // The fallback order (by evaluation order) is always solvable.
+        // The last order (by evaluation order) is always solvable.
     }
     let (tops, layers) = tops.expect("ordering layers by evaluation order is always solvable");
+    // A switch under its selector's source turns the selector down to the
+    // right of everything from that source to the switch.
+    for b in 0..n {
+        let Some(p) = under[b] else { continue };
+        let l = &layers[layer[b]];
+        let (i, j) = (l.iter().position(|&v| v == vid_item[p]), l.iter().position(|&v| v == vid_item[b]));
+        let (Some(i), Some(j)) = (i, j) else { continue };
+        let need = l[i..j]
+            .iter()
+            .map(|&v| match verts[v].v {
+                V::Item(a) => shapes[a].reach() + 1,
+                V::Note(k) => notes[k].1 + 1,
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0);
+        if let Shape::Switch(sw) = &mut shapes[b] {
+            sw.sel = sw.sel.max(need);
+            sw.width = sw.width.max(sw.sel + 3);
+            for arm in &mut sw.arms {
+                arm.width = sw.width;
+            }
+        }
+    }
     if std::env::var_os("SHAWLINE_LAYOUT_DEBUG").is_some() {
         for (i, v) in verts.iter().enumerate() {
             eprintln!("vert {i} {:?} layer {} top {} height {}", v.v, v.layer, tops[i], v.height);
@@ -385,7 +511,7 @@ pub(crate) fn scope(scope: &Scope, param_reach: usize, spacing: Spacing) -> Laid
     let jogs = |l: usize| -> usize {
         let mut nets: HashSet<usize> = HashSet::new();
         for s in &segs {
-            if verts[s.b].layer == l {
+            if verts[s.b].layer == l && verts[s.a].layer != l {
                 let ra = tops[s.a] as isize + s.a_off;
                 let rb = tops[s.b] as isize + s.b_off;
                 if ra != rb {
@@ -409,8 +535,18 @@ pub(crate) fn scope(scope: &Scope, param_reach: usize, spacing: Spacing) -> Laid
             .map(|c| shapes[c].reach() + 1)
             .max()
             .unwrap_or(0);
-        let base = if l == last { spacing.base + 1 } else { spacing.base };
-        let tracks = spacing.track * jogs(l);
+        // A channel no wire bends in needs only a cell and the arrowhead,
+        // unless a switch's arms merge in it.
+        let merges = layers[l - 1].iter().any(|&v| matches!(verts[v].v, V::Item(a) if matches!(&shapes[a], Shape::Switch(sw) if sw.arms.len() > 1)));
+        let jogged = jogs(l);
+        let base = if jogged == 0 && !merges {
+            if l == last { 3 } else { 2 }
+        } else if l == last {
+            spacing.base + 1
+        } else {
+            spacing.base
+        };
+        let tracks = spacing.track * jogged;
         let channel = (base + tracks).max(if consts > 0 { consts + 2 + tracks } else { 0 });
         x[l] = reach[l - 1] + channel;
         if l == 1 && scope.params == 0 {
@@ -423,6 +559,7 @@ pub(crate) fn scope(scope: &Scope, param_reach: usize, spacing: Spacing) -> Laid
                 .iter()
                 .map(|&v| match verts[v].v {
                     V::Item(a) => shapes[a].reach(),
+                    V::Note(k) => notes[k].1 + 1,
                     _ => 0,
                 })
                 .max()
@@ -434,7 +571,7 @@ pub(crate) fn scope(scope: &Scope, param_reach: usize, spacing: Spacing) -> Laid
         .iter()
         .enumerate()
         .map(|(i, v)| match v.v {
-            V::Dummy(_) | V::Param(_) | V::Result(_) => tops[i] + 1,
+            V::Dummy(_) | V::Param(_) | V::Result(_) | V::Note(_) => tops[i] + 1,
             _ => tops[i] + v.height,
         })
         .max()
@@ -443,6 +580,11 @@ pub(crate) fn scope(scope: &Scope, param_reach: usize, spacing: Spacing) -> Laid
     let mut items: Vec<Place> = Vec::with_capacity(n);
     for (a, sh) in shapes.iter().enumerate() {
         let (row, col) = match attached[a] {
+            // With nothing coming in from the border, a free constant starts
+            // where attached ones do, by the border.
+            None if layer[a] == 1 && scope.params == 0 && matches!(sh, Shape::Const { .. }) => {
+                (tops[vid_item[a]], 2)
+            }
             None => (tops[vid_item[a]], x[layer[a]]),
             Some((b, k)) => {
                 let vb = vid_item[b];
@@ -459,6 +601,7 @@ pub(crate) fn scope(scope: &Scope, param_reach: usize, spacing: Spacing) -> Laid
         param_rows: vid_param.iter().map(|&v| tops[v]).collect(),
         result_rows: vid_result.iter().map(|&v| tops[v]).collect(),
         items,
+        notes: note_vid.iter().map(|v| v.map(|v| (tops[v], x[verts[v].layer]))).collect(),
     }
 }
 
@@ -537,7 +680,7 @@ fn crossings(verts: &[Vert], segs: &[Seg], layers: &[Vec<usize>]) -> usize {
         }
     }
     let mut by_layer: BTreeMap<usize, Vec<(f64, f64)>> = BTreeMap::new();
-    for s in segs {
+    for s in segs.iter().filter(|s| verts[s.a].layer != verts[s.b].layer) {
         let fa = idx[s.a] as f64 + s.a_off.max(0) as f64 * 0.01;
         let fb = idx[s.b] as f64 + s.b_off.max(0) as f64 * 0.01;
         by_layer.entry(verts[s.b].layer).or_default().push((fa, fb));
@@ -566,13 +709,18 @@ fn constraints(
     attached: &[Option<(usize, usize)>],
     vert_of: &dyn Fn(usize) -> usize,
     spacing: Spacing,
+    ties: &[(usize, usize)],
 ) -> Vec<Gap> {
-    let mut gaps = Vec::new();
+    // A note sits on the row right above its node.
+    let mut gaps: Vec<Gap> = ties.iter().flat_map(|&(a, b)| [Gap { a, b, w: 1 }, Gap { a: b, b: a, w: -1 }]).collect();
     for l in layers {
         for w in l.windows(2) {
             let (a, b) = (w[0], w[1]);
+            if ties.contains(&(a, b)) {
+                continue;
+            }
             let mut gap = spacing.gap;
-            if verts[b].is_switch {
+            if verts[b].is_switch && verts[b].under != Some(a) {
                 gap += 2;
             }
             gaps.push(Gap { a, b, w: (verts[a].height + gap) as isize });
@@ -656,19 +804,15 @@ fn align(top: Vec<usize>, gaps: &[Gap], segs: &[Seg], n: usize) -> Vec<usize> {
     let row = |top: &[isize], v: usize, off: isize| top[v] + off;
     // Everything joined to `v` by straight wire, and whatever must move
     // with that to keep every gap: a chain moves as one.
+    let adj = adjacency(segs, n);
     let closure_of = |top: &[isize], v: usize, next: &Vec<Vec<usize>>| -> Vec<bool> {
         let mut seen = vec![false; n];
         seen[v] = true;
         let mut stack = vec![v];
         while let Some(u) = stack.pop() {
-            for s in segs {
-                let w = if s.a == u {
-                    s.b
-                } else if s.b == u {
-                    s.a
-                } else {
-                    continue;
-                };
+            for &i in &adj[u] {
+                let s = &segs[i];
+                let w = if s.a == u { s.b } else { s.a };
                 if !seen[w] && row(top, s.a, s.a_off) == row(top, s.b, s.b_off) {
                     seen[w] = true;
                     stack.push(w);
@@ -735,4 +879,85 @@ fn align(top: Vec<usize>, gaps: &[Gap], segs: &[Seg], n: usize) -> Vec<usize> {
     }
     let min = top.iter().copied().min().unwrap_or(0);
     top.into_iter().map(|t| (t - min) as usize).collect()
+}
+
+/// Closes the gaps straightening leaves: moves each vertex up, with every
+/// vertex straight wire joins it to and everything that must stay below
+/// them, as far as the gaps allow without bending one more wire.
+fn compact(top: Vec<usize>, gaps: &[Gap], segs: &[Seg], n: usize) -> Vec<usize> {
+    let mut top: Vec<isize> = top.into_iter().map(|t| t as isize).collect();
+    let mut succ = vec![Vec::new(); n];
+    for g in gaps {
+        succ[g.a].push(g.b);
+    }
+    let bent =
+        |top: &[isize]| segs.iter().filter(|s| s.weight > 0 && top[s.a] + s.a_off != top[s.b] + s.b_off).count();
+    let adj = adjacency(segs, n);
+    let group = |top: &[isize], v: usize| -> Vec<bool> {
+        let mut seen = vec![false; n];
+        seen[v] = true;
+        let mut stack = vec![v];
+        while let Some(u) = stack.pop() {
+            let straight = adj[u].iter().filter_map(|&i| {
+                let s = &segs[i];
+                let w = if s.a == u { s.b } else { s.a };
+                (top[s.a] + s.a_off == top[s.b] + s.b_off).then_some(w)
+            });
+            for w in straight.chain(succ[u].iter().copied()).collect::<Vec<_>>() {
+                if !seen[w] {
+                    seen[w] = true;
+                    stack.push(w);
+                }
+            }
+        }
+        seen
+    };
+    for _ in 0..20 {
+        let floor = top.iter().copied().min().unwrap_or(0);
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by_key(|&v| (top[v], v));
+        let mut moved = false;
+        for v in order {
+            let set = group(&top, v);
+            let slack = gaps
+                .iter()
+                .filter(|g| !set[g.a] && set[g.b])
+                .map(|g| top[g.b] - top[g.a] - g.w)
+                .min()
+                .unwrap_or(isize::MAX)
+                .min((0..n).filter(|&u| set[u]).map(|u| top[u] - floor).min().unwrap_or(0));
+            if slack <= 0 {
+                continue;
+            }
+            let was = bent(&top);
+            for d in (1..=slack).rev() {
+                let mut tried = top.clone();
+                for u in 0..n {
+                    if set[u] {
+                        tried[u] -= d;
+                    }
+                }
+                if bent(&tried) <= was {
+                    top = tried;
+                    moved = true;
+                    break;
+                }
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+    let min = top.iter().copied().min().unwrap_or(0);
+    top.into_iter().map(|t| (t - min) as usize).collect()
+}
+
+/// Each vertex's segments, by index.
+fn adjacency(segs: &[Seg], n: usize) -> Vec<Vec<usize>> {
+    let mut adj = vec![Vec::new(); n];
+    for (i, s) in segs.iter().enumerate() {
+        adj[s.a].push(i);
+        adj[s.b].push(i);
+    }
+    adj
 }

@@ -166,7 +166,7 @@ fn lay(defs: &[model::Def], comments: &[Comment], program: &shawline_ir::ir::Pro
             kind: RefusalKind::TooLarge,
             reason: format!(
                 "This sheet is too large to lay out: at most {MAX_SCOPE_NODES} nodes in a definition or arm, \
-                 {MAX_SHEET_NODES} in a sheet, and switches {MAX_DEPTH} deep. Split a definition with Extract first."
+                 {MAX_SHEET_NODES} in a sheet, and switches {MAX_DEPTH} deep. Move part of a definition into one of its own first (Make definition, in Studio)."
             ),
         });
     }
@@ -189,7 +189,9 @@ fn lay(defs: &[model::Def], comments: &[Comment], program: &shawline_ir::ir::Pro
     }
     Err(Refusal {
         kind: RefusalKind::Failed,
-        reason: format!("Automatic layout couldn't draw this sheet ({last}). This is a fault in Shawline, not in the sheet."),
+        reason: format!(
+            "Automatic layout couldn't draw this sheet ({last}), so nothing changed. This is a fault in Shawline, not in the sheet."
+        ),
     })
 }
 
@@ -218,6 +220,16 @@ pub(crate) fn raw<'a>(grid: &'a Grid, diagram: &'a Diagram) -> impl Fn(Pos, &Lit
     }
 }
 
+/// The node of `body` nearest `at`, measured to its box. Of two as near,
+/// the one below: a comment describes what follows it.
+fn nearest(body: &shawline_syntax::ast::Graph, at: Pos) -> Option<usize> {
+    let gap = |lo: usize, hi: usize, x: usize| if x < lo { lo - x } else { x.saturating_sub(hi) };
+    (0..body.nodes.len()).min_by_key(|&i| {
+        let r = body.nodes[i].rect;
+        (gap(r.top, r.bottom, at.row) + gap(r.left, r.right, at.col), r.bottom < at.row, i)
+    })
+}
+
 /// The sheet's comments and where each belongs.
 pub(crate) fn comments(grid: &Grid, diagram: &Diagram, sheet: &Sheet) -> Vec<Comment> {
     let mut out = Vec::new();
@@ -225,9 +237,16 @@ pub(crate) fn comments(grid: &Grid, diagram: &Diagram, sheet: &Sheet) -> Vec<Com
         let text: String = (0..t.width).map(|k| grid.get(Pos::new(t.pos.row, t.pos.col + k))).collect();
         let text = text.trim_end().to_owned();
         let place = match sheet.definitions.iter().position(|d| d.rect.contains(t.pos)) {
-            Some(def) => Place::Inside { def, node: None },
+            Some(def) => Place::Inside { def, node: nearest(&sheet.definitions[def].body, t.pos) },
+            // Beside a definition's box it describes that definition;
+            // otherwise the one below it.
             None => Place::Before(
-                sheet.definitions.iter().position(|d| d.rect.top > t.pos.row).unwrap_or(sheet.definitions.len()),
+                sheet
+                    .definitions
+                    .iter()
+                    .position(|d| d.rect.top <= t.pos.row && t.pos.row <= d.rect.bottom)
+                    .or_else(|| sheet.definitions.iter().position(|d| d.rect.top > t.pos.row))
+                    .unwrap_or(sheet.definitions.len()),
             ),
         };
         out.push(Comment { text, place });

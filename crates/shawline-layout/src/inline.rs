@@ -175,7 +175,7 @@ pub fn inline(doc: &Doc, at: Pos) -> Result<String, Refusal> {
     }
     let doc = doc.canonical().ok_or_else(invalid)?;
     let (grid, diagram, sheet) = doc.analysis().map_err(|_| invalid())?;
-    let path = find(sheet, at).ok_or_else(|| target("Inline works on a call of a definition: pick a node."))?;
+    let path = find(sheet, at).ok_or_else(|| target("Inline works on a node that calls a definition on this sheet. Select one of those nodes."))?;
     let raw = crate::raw(grid, diagram);
     let defs = model::defs(sheet, &raw);
     let caller_scope = {
@@ -189,10 +189,14 @@ pub fn inline(doc: &Doc, at: Pos) -> Result<String, Refusal> {
     let callee = defs
         .iter()
         .position(|d| d.name == name)
-        .ok_or_else(|| target("Only a call of a definition on this sheet can be inlined, not a primitive."))?;
+        .ok_or_else(|| {
+            target(&format!(
+                "{name} is a primitive, so there is no drawing to put in its place. Inline works on a node that calls a definition on this sheet."
+            ))
+        })?;
     let spliced = splice(&caller_scope, path.item, &defs[callee].body).ok_or_else(|| Refusal {
         kind: RefusalKind::Failed,
-        reason: "Inlining this call would leave a switch's output unwired. Wire it first.".to_owned(),
+        reason: format!("Inlining this call would leave a switch's output with no wire. Wire every output in ·{name} first."),
     })?;
     let mut caller = defs[path.def].clone();
     *scope_at(&mut caller, &path.arms) = spliced;
@@ -215,7 +219,7 @@ pub fn inline(doc: &Doc, at: Pos) -> Result<String, Refusal> {
         _ => {
             return Err(Refusal {
                 kind: RefusalKind::Failed,
-                reason: "Inlining this call wouldn't give a valid sheet.".to_owned(),
+                reason: "Inlining this call wouldn't give a valid sheet, so nothing changed. This is a fault in Shawline, not in the sheet.".to_owned(),
             });
         }
     };
@@ -223,10 +227,10 @@ pub fn inline(doc: &Doc, at: Pos) -> Result<String, Refusal> {
     let lines: Vec<&str> = doc.text().lines().collect();
     let rect = sheet.definitions[path.def].rect;
     let comments = crate::comments(grid, diagram, sheet);
-    let notes: Vec<&str> = comments
+    let notes: Vec<(Option<usize>, &str)> = comments
         .iter()
         .filter(|c| matches!(c.place, crate::Place::Inside { def, .. } if def == path.def))
-        .map(|c| c.text.as_str())
+        .map(|c| (None, c.text.as_str()))
         .collect();
     let mut spacing = crate::place::Spacing::TIGHT;
     let mut last = String::new();
@@ -258,7 +262,7 @@ pub fn inline(doc: &Doc, at: Pos) -> Result<String, Refusal> {
     }
     Err(Refusal {
         kind: RefusalKind::Failed,
-        reason: format!("Inline couldn't draw the result ({last}). This is a fault in Shawline, not in the sheet."),
+        reason: format!("Inline couldn't draw the result ({last}), so nothing changed. This is a fault in Shawline, not in the sheet."),
     })
 }
 

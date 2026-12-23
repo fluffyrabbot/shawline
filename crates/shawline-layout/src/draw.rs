@@ -146,10 +146,12 @@ pub(crate) fn sheet(defs: &[Def], comments: &[Comment], spacing: Spacing) -> Res
         for c in comments.iter().filter(|c| c.place == CommentPlace::Before(i)) {
             push_item(&mut out, vec![c.text.clone()]);
         }
-        let inside: Vec<&str> = comments
+        let inside: Vec<(Option<usize>, &str)> = comments
             .iter()
-            .filter(|c| matches!(c.place, CommentPlace::Inside { def, .. } if def == i))
-            .map(|c| c.text.as_str())
+            .filter_map(|c| match c.place {
+                CommentPlace::Inside { def, node } if def == i => Some((node, c.text.as_str())),
+                _ => None,
+            })
             .collect();
         let drawn = definition(d, &inside, spacing)?;
         push_item(&mut out, drawn.rows);
@@ -162,10 +164,22 @@ pub(crate) fn sheet(defs: &[Def], comments: &[Comment], spacing: Spacing) -> Res
     Ok(text)
 }
 
-pub(crate) fn definition(d: &Def, notes: &[&str], spacing: Spacing) -> Result<Drawn, Fault> {
+/// Draws one definition. Each note is a comment's text and the node of
+/// the body it describes, if any.
+pub(crate) fn definition(d: &Def, all_notes: &[(Option<usize>, &str)], spacing: Spacing) -> Result<Drawn, Fault> {
     let name_w = d.inputs.iter().map(|s| char_width(s)).max().unwrap_or(0);
     let reach = if d.inputs.is_empty() { 1 } else { 2 + name_w + 1 };
-    let laid = place::scope(&d.body, reach, spacing);
+    let beside: Vec<(usize, &str)> = all_notes.iter().filter_map(|&(node, t)| node.map(|n| (n, t))).collect();
+    let asked: Vec<(usize, usize)> = beside.iter().map(|&(n, t)| (n, char_width(t))).collect();
+    let laid = place::scope(&d.body, reach, spacing, &asked);
+    // Comments with no node, or whose node can't take one, go at the top
+    // of the body.
+    let notes: Vec<&str> = all_notes
+        .iter()
+        .filter(|(node, _)| node.is_none())
+        .map(|&(_, t)| t)
+        .chain(beside.iter().zip(&laid.notes).filter(|(_, at)| at.is_none()).map(|(&(_, t), _)| t))
+        .collect();
     // Comments inside the box take rows at the top of its body.
     let lead = if notes.is_empty() { 0 } else { notes.len() + 1 };
     let note_w = notes.iter().map(|s| char_width(s) + 3).max().unwrap_or(0);
@@ -219,6 +233,11 @@ pub(crate) fn definition(d: &Def, notes: &[&str], spacing: Spacing) -> Result<Dr
         result_sinks.push((Pos::new(r, width - 1), Dir::E));
     }
     b.scope(&d.body, &laid, origin, scope_id, &param_sources, &result_sinks);
+    for (&(_, text), at) in beside.iter().zip(&laid.notes) {
+        if let Some((row, col)) = *at {
+            b.canvas.text(Pos::new(origin.row + row, origin.col + col), text);
+        }
+    }
     b.wire()?;
     let rows = b
         .canvas
@@ -441,11 +460,13 @@ impl Builder {
     }
 
     fn route(&mut self, j: &Job) -> Result<(), Fault> {
-        // The branch that reaches farthest from the source's row goes first,
+        // A branch level with the source goes first, straight. Otherwise
+        // the one that reaches farthest from the source's row goes first,
         // as a spine for the others to join.
         let mut sinks = j.sinks.clone();
-        sinks.sort_by_key(|(p, _)| {
-            (std::cmp::Reverse(p.row.abs_diff(j.source.row)), p.col.abs_diff(j.source.col), p.row, p.col)
+        sinks.sort_by_key(|(p, d)| {
+            let level = p.row == j.source.row && *d == Dir::E;
+            (!level, std::cmp::Reverse(p.row.abs_diff(j.source.row)), p.col.abs_diff(j.source.col), p.row, p.col)
         });
         let mut have_trunk = false;
         for &(start, toward) in &sinks {

@@ -58,3 +58,41 @@ fn inline_refuses_a_primitive() {
     let refusal = inline(&Doc::new(corpus("03-double.shaw")), Pos::new(5, 12)).unwrap_err();
     assert_eq!(refusal.kind, RefusalKind::Target);
 }
+
+#[test]
+fn a_sheet_past_the_limits_is_refused() {
+    // A constant and then one more inline node than a definition may hold.
+    let mut row = String::from("│ 0 ");
+    for i in 0..crate::MAX_SCOPE_NODES {
+        row.push_str(if i % 2 == 0 { "──▶ 𐑖 " } else { "──▶ 𐑠 " });
+    }
+    row.push_str("──");
+    let border = row.chars().count();
+    let text = format!(
+        "╭─ ·𐑥𐑱𐑯 {}╮\n│{}│\n{row}▶ 𐑬\n│{}│\n╰{}╯\n",
+        "─".repeat(border - 8),
+        " ".repeat(border - 1),
+        " ".repeat(border - 1),
+        "─".repeat(border - 1),
+    );
+    let doc = Doc::new(text.as_str());
+    assert!(!doc.has_errors(), "{:?}", doc.diagnostics());
+    let refusal = relayout(&doc).unwrap_err();
+    assert_eq!(refusal.kind, RefusalKind::TooLarge);
+}
+
+#[test]
+fn a_comment_inside_a_definition_stays_above_its_node() {
+    let mut lines: Vec<String> = corpus("03-double.shaw").lines().map(str::to_owned).collect();
+    // The blank row under ·𐑥𐑱𐑯's title, above its 𐑛𐑳𐑚𐑩𐑤 box.
+    assert_eq!(lines[12], format!("│{}│", " ".repeat(21)));
+    lines[12] = format!("│ ※ 𐑣𐑲{}│", " ".repeat(16));
+    let before = lines.join("\n") + "\n";
+    assert!(!Doc::new(before.as_str()).has_errors());
+    let after = relayout(&Doc::new(before.as_str())).expect("laid out");
+    let rows: Vec<Vec<char>> = after.lines().map(|l| l.chars().collect()).collect();
+    let r = rows.iter().position(|l| l.contains(&'※') && l[0] == '│').expect("the comment is inside a box");
+    let c = rows[r].iter().position(|&ch| ch == '※').expect("a comment");
+    assert_eq!(rows[r + 1][c], '┌', "the comment sits on the box:\n{after}");
+    assert_eq!(relayout(&Doc::new(after.as_str())).expect("again"), after);
+}
