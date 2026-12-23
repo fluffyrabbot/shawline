@@ -1294,7 +1294,17 @@ pub fn tidy(doc: &Doc) -> Result<Edited, Refusal> {
 ///   caller would be larger than the layout's limits, `Changed` when no
 ///   drawing passed the layout's checks.
 pub fn inline(doc: &Doc, at: Pos) -> Result<Edited, Refusal> {
-    let text = shawline_layout::inline(doc, at).map_err(|r| Refusal { at, ..laid_out(r) })?;
+    // The layout reads the canonical sheet, so `at` is carried over to it
+    // by what it names. A cell that names nothing carries over as one that
+    // holds nothing, which the layout refuses.
+    let text = match canon::Sheets::read(doc, at) {
+        Ok(sheets) if !doc.has_errors() => {
+            let cell = sheets.entity(at).or_else(|| sheets.place(at)).unwrap_or(Pos::new(usize::MAX, usize::MAX));
+            shawline_layout::inline(sheets.doc(), cell)
+        }
+        _ => shawline_layout::inline(doc, at),
+    };
+    let text = text.map_err(|r| Refusal { at, ..laid_out(r) })?;
     Ok(redrawn(doc, text))
 }
 
@@ -1304,7 +1314,7 @@ fn laid_out(r: shawline_layout::Refusal) -> Refusal {
     let kind = match r.kind {
         L::Invalid => RefusalKind::Unreadable,
         L::Target => RefusalKind::Target,
-        L::TooLarge => RefusalKind::Unsupported,
+        L::TooLarge | L::Unsupported => RefusalKind::Unsupported,
         L::Failed => RefusalKind::Changed,
     };
     Refusal::new(Pos::new(0, 0), kind, r.reason)

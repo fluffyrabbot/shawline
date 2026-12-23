@@ -183,7 +183,7 @@ pub(crate) fn sheet(defs: &[Def], comments: &[Comment], spacing: Spacing) -> Res
                 _ => None,
             })
             .collect();
-        drawn.push(definition(d, &inside, spacing)?.rows);
+        drawn.push(loosened(d, &inside, spacing)?.rows);
     }
     // Definitions near the widest one's width are widened to it, so their
     // right borders line up.
@@ -221,6 +221,21 @@ fn widen(rows: &mut [String], at: usize, by: usize) {
         let fill = if r == 0 || r == last || chars[at] == '▶' { '─' } else { ' ' };
         chars.splice(at..at, std::iter::repeat_n(fill, by));
         *row = chars.into_iter().collect();
+    }
+}
+
+/// Draws one definition at `spacing`, loosening only it, twice at most,
+/// while a wire finds no path.
+pub(crate) fn loosened(d: &Def, notes: &[(Option<usize>, &str)], mut spacing: Spacing) -> Result<Drawn, Fault> {
+    let mut tries = 0;
+    loop {
+        match definition(d, notes, spacing) {
+            Err(_) if tries < 2 => {
+                tries += 1;
+                spacing = spacing.wider();
+            }
+            drawn => return drawn,
+        }
     }
 }
 

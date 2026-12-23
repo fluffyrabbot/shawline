@@ -835,3 +835,22 @@ fn a_stroke_that_runs_into_another_can_be_removed() {
     assert!(gone.contains("│           │       │"), "{gone}");
     assert!(!Doc::new(gone.as_str()).diagnostics().iter().any(|d| d.code == "S010"), "{gone}");
 }
+
+/// Inline names its call by a cell of the text shown, which may not be
+/// formatted yet: extra blank lines move every box below them.
+#[test]
+fn inline_reads_its_cell_in_the_text_shown() {
+    let guards = include_str!("../../../corpus/12-guards.shaw");
+    let lines: Vec<&str> = guards.lines().collect();
+    for k in [1, 4] {
+        let mut shown: Vec<&str> = lines[..16].to_vec();
+        shown.extend(std::iter::repeat_n("", k));
+        shown.extend(&lines[16..]);
+        let shown = shown.join("\n") + "\n";
+        for row in [18, 22, 26] {
+            let want = crate::inline(&Doc::new(guards), Pos::new(row, 9)).expect("inlined");
+            let got = crate::inline(&Doc::new(shown.as_str()), Pos::new(row + k, 9)).expect("inlined");
+            assert_eq!(got.doc.text(), want.doc.text(), "{k} blank lines, the call at row {row}");
+        }
+    }
+}

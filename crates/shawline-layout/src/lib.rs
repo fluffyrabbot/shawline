@@ -75,19 +75,24 @@ pub enum RefusalKind {
     /// The sheet is larger than [`MAX_SCOPE_NODES`], [`MAX_SHEET_NODES`] or
     /// [`MAX_DEPTH`] allow.
     TooLarge,
+    /// The sheet is drawn in a way the edit can't keep: for [`inline`],
+    /// another definition on the rows of the caller or of the definition it
+    /// would remove.
+    Unsupported,
     /// No drawing passed every check. A fault in the layout, never in the
     /// sheet.
     Failed,
 }
 
 impl RefusalKind {
-    /// Its name in dumps and in JS: `invalid`, `target`, `too-large` or
-    /// `failed`.
+    /// Its name in dumps and in JS: `invalid`, `target`, `too-large`,
+    /// `unsupported` or `failed`.
     pub const fn name(self) -> &'static str {
         match self {
             RefusalKind::Invalid => "invalid",
             RefusalKind::Target => "target",
             RefusalKind::TooLarge => "too-large",
+            RefusalKind::Unsupported => "unsupported",
             RefusalKind::Failed => "failed",
         }
     }
@@ -158,48 +163,74 @@ pub fn draw(sheet: &Sheet, comments: &[Comment]) -> Result<String, Refusal> {
 /// Lays out `defs`, loosening the spacing until a drawing passes every
 /// check.
 fn lay(defs: &[model::Def], comments: &[Comment], program: &shawline_ir::ir::Program) -> Result<String, Refusal> {
-    let total: usize = defs.iter().map(|d| model::count(&d.body)).sum();
-    let widest = defs.iter().map(|d| model::widest(&d.body)).max().unwrap_or(0);
-    let deepest = defs.iter().map(|d| model::depth(&d.body)).max().unwrap_or(0);
-    if total > MAX_SHEET_NODES || widest > MAX_SCOPE_NODES || deepest > MAX_DEPTH {
-        return Err(Refusal {
-            kind: RefusalKind::TooLarge,
-            reason: format!(
-                "This sheet is too large to lay out: at most {MAX_SCOPE_NODES} nodes in a definition or arm, \
-                 {MAX_SHEET_NODES} in a sheet, and switches {MAX_DEPTH} deep. Move part of a definition into one of its own first (Make definition, in Studio)."
-            ),
-        });
+    if let Some(why) = too_large(defs) {
+        return Err(Refusal { kind: RefusalKind::TooLarge, reason: format!("This sheet is too large to lay out: {why}") });
     }
+    let expected = Expected { program, words: words(defs), comments: comments.iter().map(|c| c.text.clone()).collect() };
+    settle(&expected, "Automatic layout couldn't draw this sheet", |spacing| draw::sheet(defs, comments, spacing))
+}
+
+/// Which of the layout's limits `defs` pass, as the end of a sentence
+/// naming a next step, or `None` within them all.
+pub(crate) fn too_large(defs: &[model::Def]) -> Option<String> {
+    let make = "Move part of it into a definition of its own first (Make definition, in Studio).";
+    for d in defs {
+        let widest = model::widest(&d.body);
+        if widest > MAX_SCOPE_NODES {
+            return Some(format!(
+                "·{} has {widest} nodes in one scope, and automatic layout draws at most {MAX_SCOPE_NODES} in a definition or arm. {make}",
+                d.name
+            ));
+        }
+        let depth = model::depth(&d.body);
+        if depth > MAX_DEPTH {
+            return Some(format!(
+                "·{} nests switches {depth} deep, and automatic layout draws them at most {MAX_DEPTH} deep. {make}",
+                d.name
+            ));
+        }
+    }
+    let total: usize = defs.iter().map(|d| model::count(&d.body)).sum();
+    (total > MAX_SHEET_NODES).then(|| {
+        format!(
+            "it has {total} nodes, and automatic layout draws at most {MAX_SHEET_NODES} in a sheet. Move some definitions to a sheet of their own first."
+        )
+    })
+}
+
+/// What a drawing must keep: the program, the words, and the comments.
+pub(crate) struct Expected<'a> {
+    pub program: &'a shawline_ir::ir::Program,
+    pub words: Vec<String>,
+    pub comments: Vec<String>,
+}
+
+/// Draws with `draw`, loosening the spacing until a drawing passes every
+/// check. A wire with no path has had its definition loosened already, so
+/// it ends the tries. `what` begins the refusal's sentence.
+pub(crate) fn settle(
+    expected: &Expected<'_>,
+    what: &str,
+    mut draw: impl FnMut(place::Spacing) -> Result<String, draw::Fault>,
+) -> Result<String, Refusal> {
+    let failed = || Refusal {
+        kind: RefusalKind::Failed,
+        reason: format!("{what}, so nothing changed. This is a fault in Shawline, not in the sheet: please report the sheet."),
+    };
     let mut spacing = place::Spacing::TIGHT;
-    let mut last = String::new();
     for _ in 0..3 {
-        match draw::sheet(defs, comments, spacing).map(finish) {
-            Ok(text) => match check(&text, program) {
-                Ok(()) => return Ok(text),
-                Err(why) => {
-                    if std::env::var_os("SHAWLINE_LAYOUT_DEBUG").is_some() {
-                        eprintln!("-- failed ({why}):\n{text}");
-                        if let Some(f) = Doc::new(text.as_str()).formatted() {
-                            for (i, (a, b)) in text.lines().zip(f.lines()).enumerate() {
-                                if a != b {
-                                    eprintln!("-- line {}:\n   {a}\n-> {b}", i + 1);
-                                }
-                            }
-                        }
-                    }
-                    last = why;
+        let text = finish(draw(spacing).map_err(|_| failed())?);
+        match check(&text, expected) {
+            Ok(()) => return Ok(text),
+            Err(why) => {
+                if std::env::var_os("SHAWLINE_LAYOUT_DEBUG").is_some() {
+                    eprintln!("-- failed ({why}):\n{text}");
                 }
-            },
-            Err(fault) => last = format!("{fault:?}"),
+            }
         }
         spacing = spacing.wider();
     }
-    Err(Refusal {
-        kind: RefusalKind::Failed,
-        reason: format!(
-            "Automatic layout couldn't draw this sheet ({last}), so nothing changed. This is a fault in Shawline, not in the sheet."
-        ),
-    })
+    Err(failed())
 }
 
 /// The drawing as the formatter leaves it. The router keeps clear of
@@ -213,7 +244,7 @@ pub(crate) fn finish(text: String) -> String {
 }
 
 /// Every check a drawing must pass before it is returned.
-pub(crate) fn check(text: &str, program: &shawline_ir::ir::Program) -> Result<(), String> {
+pub(crate) fn check(text: &str, expected: &Expected<'_>) -> Result<(), String> {
     let doc = Doc::new(text);
     if let Some(d) = doc.diagnostics().iter().find(|d| d.severity() == shawline_grid::Severity::Error) {
         return Err(format!("{} {} at {}", d.code, d.message, d.at));
@@ -222,7 +253,52 @@ pub(crate) fn check(text: &str, program: &shawline_ir::ir::Program) -> Result<()
         return Err("not canonical".to_owned());
     }
     let drawn = doc.program().ok_or("no program")?;
-    equiv::same_program(program, drawn)
+    equiv::same_program(expected.program, drawn)?;
+    let (grid, diagram, sheet) = doc.analysis().map_err(|_| "no sheet")?;
+    if words(&model::defs(sheet, &raw(grid, diagram))) != expected.words {
+        return Err("a word, port name or node's form changed".to_owned());
+    }
+    let mut kept: Vec<String> = comments(grid, diagram, sheet).into_iter().map(|c| c.text).collect();
+    let mut wanted = expected.comments.clone();
+    kept.sort();
+    wanted.sort();
+    if kept != wanted {
+        return Err("a comment was lost or joined to another".to_owned());
+    }
+    Ok(())
+}
+
+/// What the module docs promise stays of each definition, one fact per
+/// line: its name and port names, and each scope's nodes in evaluation
+/// order by form and word (constants by their text, in any order, since a
+/// layout may move them in the order).
+fn words(defs: &[model::Def]) -> Vec<String> {
+    fn scope(s: &model::Scope, depth: usize, out: &mut Vec<String>) {
+        let pad = " ".repeat(depth);
+        let mut consts: Vec<&str> = Vec::new();
+        for &i in &s.order {
+            match &s.items[i].kind {
+                model::Kind::Call(w) => out.push(format!("{pad}box {w}")),
+                model::Kind::Inline(w) => out.push(format!("{pad}inline {w}")),
+                model::Kind::Const(text, _) => consts.push(text),
+                model::Kind::Switch(arms) => {
+                    out.push(format!("{pad}switch"));
+                    for a in arms {
+                        out.push(format!("{pad} arm {}", a.guard.as_ref().map_or("default", |g| g.0.as_str())));
+                        scope(&a.scope, depth + 2, out);
+                    }
+                }
+            }
+        }
+        consts.sort_unstable();
+        out.extend(consts.into_iter().map(|c| format!("{pad}constant {c}")));
+    }
+    let mut out = Vec::new();
+    for d in defs {
+        out.push(format!("·{} ({}) -> ({})", d.name, d.inputs.join(" "), d.outputs.join(" ")));
+        scope(&d.body, 1, &mut out);
+    }
+    out
 }
 
 /// How a literal or guard is written in `grid`: its cells, as drawn.
@@ -249,6 +325,11 @@ fn nearest(body: &shawline_syntax::ast::Graph, at: Pos) -> Option<usize> {
 
 /// The sheet's comments and where each belongs.
 pub(crate) fn comments(grid: &Grid, diagram: &Diagram, sheet: &Sheet) -> Vec<Comment> {
+    located(grid, diagram, sheet).into_iter().map(|(_, c)| c).collect()
+}
+
+/// The sheet's comments, each with the cell of its `※`.
+pub(crate) fn located(grid: &Grid, diagram: &Diagram, sheet: &Sheet) -> Vec<(Pos, Comment)> {
     let mut out = Vec::new();
     for t in diagram.texts.iter().filter(|t| t.kind == TextKind::Comment) {
         let text: String = (0..t.width).map(|k| grid.get(Pos::new(t.pos.row, t.pos.col + k))).collect();
@@ -266,7 +347,7 @@ pub(crate) fn comments(grid: &Grid, diagram: &Diagram, sheet: &Sheet) -> Vec<Com
                     .unwrap_or(sheet.definitions.len()),
             ),
         };
-        out.push(Comment { text, place });
+        out.push((t.pos, Comment { text, place }));
     }
     out
 }

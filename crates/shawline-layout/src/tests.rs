@@ -96,3 +96,78 @@ fn a_comment_inside_a_definition_stays_above_its_node() {
     assert_eq!(rows[r + 1][c], '┌', "the comment sits on the box:\n{after}");
     assert_eq!(relayout(&Doc::new(after.as_str())).expect("again"), after);
 }
+
+/// The cell of `needle`'s first character in the `nth` line holding it.
+fn find(text: &str, needle: &str, nth: usize) -> Pos {
+    let (row, line) = text.lines().enumerate().filter(|(_, l)| l.contains(needle)).nth(nth).expect("the text");
+    let byte = line.find(needle).expect("the text");
+    Pos::new(row, line[..byte].chars().count())
+}
+
+/// Every comment's text in `text`, sorted.
+fn comment_texts(text: &str) -> Vec<String> {
+    let doc = Doc::new(text);
+    let (grid, diagram, sheet) = doc.analysis().expect("a sheet");
+    let mut texts: Vec<String> = crate::comments(grid, diagram, sheet).into_iter().map(|c| c.text).collect();
+    texts.sort();
+    texts
+}
+
+/// Replaces the characters of `line` from column `col` with `with`.
+fn overwrite(text: &str, row: usize, col: usize, with: &str) -> String {
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let mut chars: Vec<char> = lines[row].chars().collect();
+    let new: Vec<char> = with.chars().collect();
+    if chars.len() < col + new.len() {
+        chars.resize(col + new.len(), ' ');
+    }
+    chars.splice(col..col + new.len(), new);
+    lines[row] = chars.into_iter().collect();
+    lines.join("\n") + "\n"
+}
+
+#[test]
+fn inline_keeps_every_comment() {
+    let mut text = corpus("03-double.shaw");
+    // Inside the definition that goes, beside both boxes, and right above
+    // the definition that goes.
+    text = overwrite(&text, 3, 2, "※ 𐑣𐑲");
+    text = overwrite(&text, 2, 24, "※ 𐑞𐑱");
+    text = overwrite(&text, 11, 24, "※ 𐑚𐑲");
+    let text = text.replacen("※ 𐑛𐑳𐑚𐑩𐑤\n\n", "※ 𐑛𐑳𐑚𐑩𐑤\n", 1);
+    let doc = Doc::new(text.as_str());
+    let canon = doc.canonical().expect("a tidy sheet");
+    let before = comment_texts(canon.text());
+    assert_eq!(before.len(), 4, "{}", canon.text());
+    let after = inline(canon, find(canon.text(), "𐑛𐑳𐑚𐑩𐑤 ├", 0)).expect("inlined");
+    assert_eq!(comment_texts(&after), before, "{after}");
+}
+
+#[test]
+fn inline_keeps_a_comment_above_its_node() {
+    // Right above the third call of ·𐑯𐑱𐑥; the second is inlined.
+    let text = overwrite(&corpus("12-guards.shaw"), 25, 9, "※ 𐑔𐑮𐑰");
+    let doc = Doc::new(text.as_str());
+    let canon = doc.canonical().expect("a tidy sheet");
+    let after = inline(canon, find(canon.text(), "𐑯𐑱𐑥 ├", 1)).expect("inlined");
+    let at = find(&after, "※ 𐑔𐑮𐑰", 0);
+    let below: Vec<char> = after.lines().nth(at.row + 1).expect("a line").chars().collect();
+    assert_eq!(below.get(at.col), Some(&'┌'), "{after}");
+    assert!(after.lines().nth(at.row + 2).expect("a line").contains('9'), "{after}");
+}
+
+#[test]
+fn inline_refuses_definitions_side_by_side() {
+    let double = corpus("03-double.shaw");
+    let lines: Vec<&str> = double.lines().collect();
+    let mut rows: Vec<String> = Vec::new();
+    for i in 2..10 {
+        rows.push(format!("{:<32}{}", lines[i], lines.get(i + 9).copied().unwrap_or("")).trim_end().to_owned());
+    }
+    let text = rows.join("\n") + "\n";
+    let doc = Doc::new(text.as_str());
+    assert!(!doc.has_errors(), "{text}");
+    let canon = doc.canonical().expect("a tidy sheet");
+    let refusal = inline(canon, find(canon.text(), "𐑛𐑳𐑚𐑩𐑤 ├", 0)).unwrap_err();
+    assert_eq!(refusal.kind, RefusalKind::Unsupported, "{}", refusal.reason);
+}

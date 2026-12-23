@@ -62,9 +62,10 @@ fn scope_at<'a>(def: &'a mut Def, arms: &[(usize, usize)]) -> &'a mut Scope {
     scope
 }
 
-/// `caller` with item `call` replaced by `callee`'s body. `None` when the
-/// result would leave a switch's merged output unwired.
-fn splice(caller: &Scope, call: usize, callee: &Scope) -> Option<Scope> {
+/// `caller` with item `call` replaced by `callee`'s body, and where each
+/// item of the two went: `(scope, caller items, callee items)`, `None` for
+/// the call and for constants left with no wire.
+fn splice(caller: &Scope, call: usize, callee: &Scope) -> (Scope, Vec<Option<usize>>, Vec<Option<usize>>) {
     let base = caller.items.len() - 1;
     let old = |i: usize| if i < call { i } else { i - 1 };
     let new = |i: usize| base + i;
@@ -128,6 +129,7 @@ fn splice(caller: &Scope, call: usize, callee: &Scope) -> Option<Scope> {
         }
     }
     // A wire left with no sink goes; so does a constant left with no wire.
+    // An inline node needs a wire out, so one left without becomes a box.
     for net in &mut nets {
         net.to.sort();
         net.to.dedup();
@@ -136,35 +138,41 @@ fn splice(caller: &Scope, call: usize, callee: &Scope) -> Option<Scope> {
     nets.retain(|n| !n.to.is_empty());
     let mut gone: Vec<usize> = Vec::new();
     for from in dropped {
-        if let End::Out(a, _) = from {
-            match items[a].kind {
+        // An output may run along two wires; one of them left keeps it.
+        if let End::Out(a, _) = from
+            && !nets.iter().any(|n| n.from == from)
+        {
+            match &items[a].kind {
                 Kind::Const(..) => gone.push(a),
-                Kind::Switch(_) => return None,
+                Kind::Inline(w) => items[a].kind = Kind::Call(w.clone()),
                 _ => {}
             }
         }
     }
     gone.sort_unstable();
     gone.dedup();
-    if !gone.is_empty() {
-        let keep: Vec<usize> = (0..items.len()).filter(|i| !gone.contains(i)).collect();
-        let map = |i: usize| keep.iter().position(|&k| k == i).expect("a kept item");
-        let re = |e: End| match e {
-            End::In(b, k) => End::In(map(b), k),
-            End::Out(a, k) => End::Out(map(a), k),
-            other => other,
-        };
-        nets = nets.into_iter().map(|n| Net { from: re(n.from), to: n.to.into_iter().map(re).collect() }).collect();
-        items = keep.iter().map(|&i| items[i].clone()).collect();
-        order = order.into_iter().filter(|i| !gone.contains(i)).map(map).collect();
-    }
+    let keep: Vec<usize> = (0..items.len()).filter(|i| !gone.contains(i)).collect();
+    let map = |i: usize| keep.binary_search(&i).ok();
+    let re = |e: End| match e {
+        End::In(b, k) => End::In(map(b).expect("a kept item"), k),
+        End::Out(a, k) => End::Out(map(a).expect("a kept item"), k),
+        other => other,
+    };
+    let nets: Vec<Net> = nets.into_iter().map(|n| Net { from: re(n.from), to: n.to.into_iter().map(re).collect() }).collect();
+    let items: Vec<Item> = keep.iter().map(|&i| items[i].clone()).collect();
+    let order: Vec<usize> = order.into_iter().filter_map(map).collect();
+    let callers = (0..caller.items.len()).map(|i| if i == call { None } else { map(old(i)) }).collect();
+    let callees = (0..callee.items.len()).map(|b| map(new(b))).collect();
     let before = model::constraints(&items, &nets, &order);
-    Some(Scope { params: caller.params, results: caller.results, items, nets, order, before })
+    (Scope { params: caller.params, results: caller.results, items, nets, order, before }, callers, callees)
 }
 
-/// Replaces the call at `at` (any cell of its box, or its word) with the
-/// body of the definition it calls, lays out the caller afresh, and removes
-/// the definition when nothing calls it any more and it isn't `·𐑥𐑱𐑯`.
+/// Replaces the call at `at` (any cell of its box, or its word, in the
+/// canonical text of `doc`) with the body of the definition it calls, lays
+/// out the caller afresh, and removes the definition when nothing calls it
+/// any more and it isn't `·𐑥𐑱𐑯`. Comments stay: those in the caller and in
+/// a removed definition beside the node they describe, and those beside
+/// either box on lines of their own.
 pub fn inline(doc: &Doc, at: Pos) -> Result<String, Refusal> {
     let invalid = || Refusal {
         kind: RefusalKind::Invalid,
@@ -194,24 +202,40 @@ pub fn inline(doc: &Doc, at: Pos) -> Result<String, Refusal> {
                 "{name} is a primitive, so there is no drawing to put in its place. Inline works on a node that calls a definition on this sheet."
             ))
         })?;
-    let spliced = splice(&caller_scope, path.item, &defs[callee].body).ok_or_else(|| Refusal {
-        kind: RefusalKind::Failed,
-        reason: format!("Inlining this call would leave a switch's output with no wire. Wire every output in ·{name} first."),
-    })?;
+    let (spliced, callers, callees) = splice(&caller_scope, path.item, &defs[callee].body);
     let mut caller = defs[path.def].clone();
     *scope_at(&mut caller, &path.arms) = spliced;
+    if let Some(why) = crate::too_large(std::slice::from_ref(&caller)) {
+        return Err(Refusal {
+            kind: RefusalKind::TooLarge,
+            reason: format!("Inlining this call would make the result too large to lay out: {why}"),
+        });
+    }
     let mut new_defs = defs.clone();
     new_defs[path.def] = caller.clone();
     let still_called = new_defs.iter().any(|d| calls(&d.body, &name));
     let remove = !still_called && name != "𐑥𐑱𐑯" && callee != path.def;
 
+    // Whole lines are replaced, so no other definition may share them.
+    let rows = |d: usize| sheet.definitions[d].rect.top..=sheet.definitions[d].rect.bottom;
+    let replaced: Vec<usize> = if remove { vec![path.def, callee] } else { vec![path.def] };
+    let shares = |d: usize, e: usize| rows(d).start() <= rows(e).end() && rows(e).start() <= rows(d).end();
+    if (0..sheet.definitions.len()).any(|d| replaced.iter().any(|&r| r != d && shares(d, r))) {
+        return Err(Refusal {
+            kind: RefusalKind::Unsupported,
+            reason: "Inline redraws the caller's lines, and another definition shares them. Put the definitions one under another first (Tidy does).".to_owned(),
+        });
+    }
+
     // The expected program: the sheet with the caller replaced, lowered.
     let mut expected = Sheet { definitions: Vec::new() };
+    let mut kept_defs = Vec::new();
     for (i, d) in sheet.definitions.iter().enumerate() {
         if remove && i == callee {
             continue;
         }
         expected.definitions.push(if i == path.def { fake_def(&caller, 1_000_000) } else { d.clone() });
+        kept_defs.push(new_defs[i].clone());
     }
     let (program, diags) = shawline_ir::lower(&expected);
     let program = match program {
@@ -219,51 +243,61 @@ pub fn inline(doc: &Doc, at: Pos) -> Result<String, Refusal> {
         _ => {
             return Err(Refusal {
                 kind: RefusalKind::Failed,
-                reason: "Inlining this call wouldn't give a valid sheet, so nothing changed. This is a fault in Shawline, not in the sheet.".to_owned(),
+                reason: "Inlining this call wouldn't give a valid sheet, so nothing changed. This is a fault in Shawline, not in the sheet: please report the sheet.".to_owned(),
             });
         }
     };
 
-    let lines: Vec<&str> = doc.text().lines().collect();
-    let rect = sheet.definitions[path.def].rect;
-    let comments = crate::comments(grid, diagram, sheet);
-    let notes: Vec<(Option<usize>, &str)> = comments
-        .iter()
-        .filter(|c| matches!(c.place, crate::Place::Inside { def, .. } if def == path.def))
-        .map(|c| (None, c.text.as_str()))
-        .collect();
-    let mut spacing = crate::place::Spacing::TIGHT;
-    let mut last = String::new();
-    for _ in 0..3 {
-        let drawn = crate::draw::definition(&caller, &notes, spacing)
-            .map_err(|f| Refusal { kind: RefusalKind::Failed, reason: format!("{f:?}") });
-        if let Ok(drawn) = drawn {
-            let mut edits: Vec<(usize, usize, Vec<String>)> = vec![(rect.top, rect.bottom, drawn.rows)];
-            if remove {
-                let r = sheet.definitions[callee].rect;
-                // The definition and the blank line before it, or after it
-                // when it comes first.
-                let (top, bottom) = if r.top >= 2 { (r.top - 1, r.bottom) } else { (r.top, (r.bottom + 1).min(lines.len() - 1)) };
-                edits.push((top, bottom, Vec::new()));
+    // Where each comment goes. A node's index is renumbered when the call
+    // is at the top of the caller's body; a comment on the call goes to the
+    // first node of the body put in its place.
+    let comments = crate::located(grid, diagram, sheet);
+    let top = path.arms.is_empty();
+    let first = defs[callee].body.order.iter().find_map(|&b| callees[b]);
+    let mut notes: Vec<(Option<usize>, &str)> = Vec::new();
+    let mut beside: Vec<Vec<&str>> = vec![Vec::new(); sheet.definitions.len()];
+    for (at, c) in &comments {
+        match c.place {
+            crate::Place::Inside { def, node } if def == path.def => {
+                let node = if top { node.and_then(|n| if n == path.item { first } else { callers[n] }) } else { node };
+                notes.push((node, c.text.as_str()));
             }
-            edits.sort_by_key(|e| std::cmp::Reverse(e.0));
-            let mut out: Vec<String> = lines.iter().map(|s| (*s).to_owned()).collect();
-            for (top, bottom, rows) in edits {
-                out.splice(top..=bottom, rows);
+            crate::Place::Inside { def, node } if remove && def == callee => {
+                notes.push((if top { node.and_then(|n| callees[n]) } else { None }, c.text.as_str()));
             }
-            let mut text = out.join("\n");
-            text.push('\n');
-            let text = crate::finish(text);
-            match crate::check(&text, &program) {
-                Ok(()) => return Ok(text),
-                Err(why) => last = why,
+            crate::Place::Before(d) if replaced.contains(&d) && rows(d).contains(&at.row) => {
+                beside[d].push(c.text.as_str());
             }
+            _ => {}
         }
-        spacing = spacing.wider();
     }
-    Err(Refusal {
-        kind: RefusalKind::Failed,
-        reason: format!("Inline couldn't draw the result ({last}), so nothing changed. This is a fault in Shawline, not in the sheet."),
+    let lines: Vec<&str> = doc.text().lines().collect();
+    let expect = crate::Expected {
+        program: &program,
+        words: crate::words(&kept_defs),
+        comments: comments.iter().map(|(_, c)| c.text.clone()).collect(),
+    };
+    crate::settle(&expect, "Inline couldn't draw the result", |spacing| {
+        let drawn = crate::draw::loosened(&caller, &notes, spacing)?;
+        // Comments beside a replaced box go on lines of their own; the
+        // formatter then drops the doubled blank lines a removal leaves.
+        let own = |d: usize| beside[d].iter().map(|t| (*t).to_owned());
+        let mut edits: Vec<(usize, usize, Vec<String>)> = vec![(
+            *rows(path.def).start(),
+            *rows(path.def).end(),
+            own(path.def).chain(drawn.rows).collect(),
+        )];
+        if remove {
+            edits.push((*rows(callee).start(), *rows(callee).end(), own(callee).collect()));
+        }
+        edits.sort_by_key(|e| std::cmp::Reverse(e.0));
+        let mut out: Vec<String> = lines.iter().map(|s| (*s).to_owned()).collect();
+        for (top, bottom, rows) in edits {
+            out.splice(top..=bottom, rows);
+        }
+        let mut text = out.join("\n");
+        text.push('\n');
+        Ok(text)
     })
 }
 
