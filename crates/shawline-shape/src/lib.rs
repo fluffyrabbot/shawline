@@ -12,7 +12,6 @@ mod text;
 mod trace;
 pub mod wire;
 
-use std::collections::HashSet;
 use std::fmt;
 
 use shawline_grid::{Diagnostic, Grid, Pos};
@@ -39,9 +38,7 @@ pub fn recognize(grid: &Grid) -> Diagram {
     // mask: they end before the first stroke on their row.
     let mut diagnostics = Vec::new();
     let mut texts = text::find(grid, &mut diagnostics);
-    let masked: HashSet<Pos> =
-        texts.iter().filter(|t| masks(grid, t)).flat_map(Text::cells).collect();
-    let strokes = StrokeMap::masking(grid, |p| masked.contains(&p));
+    let strokes = StrokeMap::masking(grid, texts.iter().filter(|t| masks(grid, t)).flat_map(Text::cells));
     let boxes = boxes::find(grid, &strokes);
     diagnostics.extend(boxes::overlaps(&boxes));
     diagnostics.extend(boxes::slips(&boxes));

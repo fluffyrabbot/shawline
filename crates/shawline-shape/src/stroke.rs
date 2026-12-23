@@ -113,15 +113,19 @@ pub struct StrokeMap {
 
 impl StrokeMap {
     pub fn new(grid: &Grid) -> Self {
-        Self::masking(grid, |_| false)
+        Self::masking(grid, [])
     }
 
-    /// Strokes with the cells where `masked` holds treated as text: never a
-    /// stroke, and nothing an ASCII joint can join.
-    pub fn masking(grid: &Grid, masked: impl Fn(Pos) -> bool) -> Self {
-        let masked: Vec<Vec<bool>> = (0..grid.height())
-            .map(|row| (0..grid.row(row).len()).map(|col| masked(Pos::new(row, col))).collect())
-            .collect();
+    /// Strokes with the `masked` cells treated as text: never a stroke, and
+    /// nothing an ASCII joint can join.
+    pub fn masking(grid: &Grid, masked: impl IntoIterator<Item = Pos>) -> Self {
+        let mut rows: Vec<Vec<bool>> = (0..grid.height()).map(|row| vec![false; grid.row(row).len()]).collect();
+        for p in masked {
+            if let Some(cell) = rows.get_mut(p.row).and_then(|r| r.get_mut(p.col)) {
+                *cell = true;
+            }
+        }
+        let masked = rows;
         let is_masked = |p: Pos| masked.get(p.row).and_then(|r| r.get(p.col)) == Some(&true);
         let cells = (0..grid.height())
             .map(|row| {
