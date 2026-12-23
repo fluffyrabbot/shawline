@@ -1268,7 +1268,8 @@ mod tests_repair;
 ///   order, and every word, comment and definition keeps its text and order.
 ///   Nothing of the old placement stays: it is the one edit that moves the
 ///   author's work, and only on request.
-/// - **The result is canonical** and has the input's codes.
+/// - **The result is canonical** and has no errors. It may have lints the
+///   input hadn't, when a dense program doesn't fit their thresholds.
 /// - **Refusals:** `Unreadable` when the sheet has errors, `Unsupported`
 ///   when it is larger than the layout's limits, `Changed` when no drawing
 ///   passed the layout's checks.
@@ -1291,18 +1292,20 @@ pub fn tidy(doc: &Doc) -> Result<Edited, Refusal> {
 ///   `·𐑥𐑱𐑯`, so inlining what was just extracted gives the sheet back.
 /// - **Refusals:** `Unreadable` when the sheet has errors, `Target` when
 ///   `at` holds no call of a definition on the sheet, `Unsupported` when the
-///   caller would be larger than the layout's limits, `Changed` when no
-///   drawing passed the layout's checks.
+///   caller would be larger than the layout's limits or another definition
+///   shares the lines Inline replaces, `Changed` when no drawing passed the
+///   layout's checks. Comments go with the nodes they describe.
 pub fn inline(doc: &Doc, at: Pos) -> Result<Edited, Refusal> {
     // The layout reads the canonical sheet, so `at` is carried over to it
     // by what it names. A cell that names nothing carries over as one that
-    // holds nothing, which the layout refuses.
-    let text = match canon::Sheets::read(doc, at) {
-        Ok(sheets) if !doc.has_errors() => {
-            let cell = sheets.entity(at).or_else(|| sheets.place(at)).unwrap_or(Pos::new(usize::MAX, usize::MAX));
-            shawline_layout::inline(sheets.doc(), cell)
-        }
-        _ => shawline_layout::inline(doc, at),
+    // holds nothing, which the layout refuses. A sheet with errors is
+    // refused by the layout, with its own words.
+    let text = if doc.has_errors() {
+        shawline_layout::inline(doc, at)
+    } else {
+        let sheets = canon::Sheets::read(doc, at)?;
+        let cell = sheets.entity(at).or_else(|| sheets.place(at)).unwrap_or(Pos::new(usize::MAX, usize::MAX));
+        shawline_layout::inline(sheets.doc(), cell)
     };
     let text = text.map_err(|r| Refusal { at, ..laid_out(r) })?;
     Ok(redrawn(doc, text))
