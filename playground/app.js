@@ -28,6 +28,8 @@ import {
 // The page and its files are published apart (scripts/publish-pages), so a file
 // built beside this module is found from the module, not from the page.
 const asset = (path) => new URL(path, import.meta.url);
+/** Runs, traces, layouts and fixes each have a worker of their own (worker.js). */
+const spawn = () => new Worker(asset("worker.js"), { type: "module" });
 const $ = (id) => document.getElementById(id);
 const editor = $("editor");
 const marks = $("marks");
@@ -381,17 +383,14 @@ function showProblems() {
     .map(([kind, n]) => `${n} ${kind}${n > 1 ? "s" : ""}`)
     .join(", ");
 
-  // A ghost drawn for the rows being replaced is for a text gone by.
-  repairGhost?.leave();
-  // At most one repair per diagnostic, in diagnostic order.
-  const offered = doc().repairs();
-  const repairOf = (d) => {
-    const i = offered.findIndex((r) => r.code === d.code && same(r.at, d));
-    return i < 0 ? null : offered.splice(i, 1)[0];
-  };
-  problems.replaceChildren(
-    ...(shown.length ? shown.map((d, i) => problem(d, i, repairOf(d))) : [el("li", "clear", "Nothing to report.")]),
-  );
+  // The rows wait for their Fix buttons, since one that came later would
+  // move the rows below it and the drawing above. The wait is from the first
+  // change not listed yet, so that typing on doesn't put it off.
+  if (!shown.length || fixes.src === editor.value) showList();
+  else {
+    fixer.request({ kind: "repairs", src: editor.value, rev });
+    listTimer ??= setTimeout(showList, FIXES_WAIT_MS);
+  }
   marks.replaceChildren(
     ...shown.map((d, i) => {
       const mark = el("span", `mark ${d.severity}`);
@@ -403,7 +402,7 @@ function showProblems() {
   );
 }
 
-function problem(d, i, repair) {
+function problem(d, i) {
   const item = el("li", d.severity);
   item.dataset.i = i;
   // One-based, like the CLI's diagnostic report. The position is the row's
@@ -415,7 +414,6 @@ function problem(d, i, repair) {
   at.addEventListener("focus", () => highlight(i, true));
   at.addEventListener("blur", () => highlight(i, false));
   item.append(at, el("span", "code", d.code), layer.say(el("span", "message"), d.message));
-  if (repair) item.append(fixButton(repair, i));
   item.title = d.severity;
   item.addEventListener("click", () => jumpTo(d));
   item.addEventListener("mouseenter", () => highlight(i, true));
@@ -428,6 +426,42 @@ function problem(d, i, repair) {
 // focused for a beat, it draws the repaired drawing as a ghost; pressed, it
 // makes the repair as one undo step and then its follow-up. A click on the
 // row still jumps to the cell.
+//
+// A fix is offered only when it works, so each is tried first. On a sheet of
+// 250 nodes that can take half a second, so a worker does it.
+
+const FIXES_LIMIT_MS = 20_000;
+/** How long the list waits for its fixes before it is drawn without them. */
+const FIXES_WAIT_MS = 2000;
+let listTimer = null;
+/** The last answer: the repairs a text is offered. */
+let fixes = { src: null, repairs: [] };
+
+const fixer = new Flight({
+  spawn,
+  limit: FIXES_LIMIT_MS,
+  current: () => rev,
+  // Without an answer, the list goes without Fix buttons.
+  settle: (job, { repairs }) => {
+    if (repairs) fixes = { src: job.src, repairs };
+    showList();
+  },
+});
+
+/** Draws the diagnostics' rows, with the Fix buttons the text is known to be offered. */
+function showList() {
+  clearTimeout(listTimer);
+  listTimer = null;
+  // A ghost drawn for the rows being replaced is for a text gone by.
+  repairGhost?.leave();
+  problems.replaceChildren(...(shown.length ? shown.map(problem) : [el("li", "clear", "Nothing to report.")]));
+  // At most one repair per diagnostic, in diagnostic order.
+  const offered = fixes.src === editor.value ? [...fixes.repairs] : [];
+  shown.forEach((d, i) => {
+    const at = offered.findIndex((r) => r.code === d.code && same(r.at, d));
+    if (at >= 0) problems.children[i].append(fixButton(offered.splice(at, 1)[0], i));
+  });
+}
 
 /** Made with the Studio, once the wasm package has loaded. */
 let repairGhost = null;
@@ -440,8 +474,10 @@ function fixButton(repair, i) {
   const fix = repair.edit ? "Hover to see the fix drawn, press to make it" : "Press to start the fix";
   button.dataset.plainTitle = `${fix}. In the drawing, F fixes the diagnostic at the cursor.`;
   button.title = button.dataset.plainTitle;
+  // Until a changed text's fixes are in, the button is for the text before.
+  const fits = () => fixes.src === editor.value;
   // A repair that is all follow-up has no ghost, but takes another's away.
-  const enter = () => (highlight(i, true), repairGhost.enter((done) => repair.edit && done(studio.trial(repair.edit))));
+  const enter = () => (highlight(i, true), repairGhost.enter((done) => repair.edit && fits() && done(studio.trial(repair.edit))));
   const leave = () => (highlight(i, false), repairGhost.leave());
   button.addEventListener("pointerenter", enter);
   button.addEventListener("focus", enter);
@@ -450,6 +486,7 @@ function fixButton(repair, i) {
   button.addEventListener("click", (e) => {
     // The row's own click jumps to the cell in the text.
     e.stopPropagation();
+    if (!fits()) return;
     repairGhost.leave();
     // A follow-up's keys (W's ] [ and Enter) are the drawing's.
     focusDrawing(false);
@@ -2071,8 +2108,6 @@ addEventListener("scroll", (e) => menu && !menu.contains(e.target) && closeMenu(
 // the drawing has no badges, and the status beside the Values switch says
 // why.
 
-/** Runs, traces and layouts each have a worker of their own (worker.js). */
-const spawn = () => new Worker(asset("worker.js"), { type: "module" });
 const TRACE_LIMIT_MS = 4000;
 const FIRST_CALL = "Each wire shows the value it carried during the first call of its definition.";
 
@@ -2826,6 +2861,7 @@ async function main() {
     seed: (d) => docs.seed(d),
     layout: (src, edit) => layouts.request({ kind: "layout", src, edit, rev }),
     stopLayout: () => layouts.stop(),
+    repairs: (text) => (text === fixes.src ? fixes.repairs : docs.get(text).repairs()),
     acts: () => acts,
     workingChanged: () => document.querySelectorAll("[data-layout]").forEach(labelLayout),
     refused,
@@ -2906,6 +2942,7 @@ async function main() {
   runState.addEventListener("focusout", () => setTimeout(placeRunState));
   runner.warm();
   layouts.warm();
+  fixer.warm();
 
   try {
     names = await fetchOk(asset("examples/index.json"), "json");

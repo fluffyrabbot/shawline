@@ -1346,6 +1346,7 @@ function studioOn(text) {
       host.current = t;
     },
     doc: (t) => docs.get(t) ?? (docs.set(t, new Doc(t)), docs.get(t)),
+    repairs: (t) => host.doc(t).repairs(),
     view: (t) => views.get(t) ?? (views.set(t, readView(host.doc(t))), views.get(t)),
     seed: (d) => {
       if (!docs.has(d.text)) docs.set(d.text, d);

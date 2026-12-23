@@ -2,9 +2,9 @@
 // Smoke check for a Studio build, run after each publish (PLAN P12,
 // Hosting). Opens Studio in headless Chrome at a desktop width and at
 // 320 px, each in a fresh browser context so no draft carries over, and
-// checks that 03-double loads, draws, runs to 42 and is tidied, both on
-// workers. A failed request names a file that a stale or half-published
-// build lacks.
+// checks that 03-double loads, draws, runs to 42, is offered a fix once broken,
+// and is tidied, all three on workers. A failed request names a file that a
+// stale or half-published build lacks.
 //
 //   scripts/check-pages https://fluffyrabbot.github.io/shawline/
 //   scripts/check-pages playground/dist     served from 127.0.0.1 by this script
@@ -189,7 +189,7 @@ class DevTools {
   }
 }
 
-/** Opens `url` at `viewport` in a fresh browser context and runs the six checks. */
+/** Opens `url` at `viewport` in a fresh browser context and runs the seven checks. */
 async function visit(url, viewport) {
   const deadline = Date.now() + VISIT_MS;
   const { browserContextId } = await devtools.send("Target.createBrowserContext");
@@ -301,6 +301,7 @@ async function visit(url, viewport) {
     }
 
     results.push(await checkRun(sessionId, evaluate, poll));
+    results.push(await checkFix(sessionId, evaluate, poll));
     results.push(await checkTidy(sessionId, evaluate, poll));
 
     const found = [...[...failedRequests].map(([url, reason]) => `failed request: ${url} (${reason})`), ...problems];
@@ -345,6 +346,69 @@ async function click(sessionId, evaluate, id, held = null) {
     );
   }
   return true;
+}
+
+/**
+ * Checks that the diagnostics are listed while someone types on, though their
+ * fixes don't come. Then that a sheet that lost a namer dot is offered it
+ * back, once, and that pressing Fix puts it there.
+ */
+async function checkFix(sessionId, evaluate, poll) {
+  const original = await evaluate(`document.getElementById("editor").value`);
+  const failed = (text) => ({ passed: false, text });
+  await evaluate(`(() => {
+    const { postMessage } = Worker.prototype;
+    window.fixing = { most: 0, held: [] };
+    Worker.prototype.postMessage = function (job) {
+      if (job?.kind === "repairs") fixing.held.push(() => postMessage.call(this, job));
+      else postMessage.call(this, job);
+    };
+    fixing.release = () => {
+      Worker.prototype.postMessage = postMessage;
+      fixing.held.forEach((send) => send());
+    };
+    document.getElementById("editor").focus();
+  })()`);
+  let listed = false;
+  for (let typed = 0; typed < 6 && !listed; typed++) {
+    await evaluate(`(() => {
+      const editor = document.getElementById("editor");
+      editor.setSelectionRange(editor.value.length, editor.value.length);
+      document.execCommand("insertText", false, "·");
+    })()`);
+    await delay(450);
+    listed = await evaluate(`Boolean(document.querySelector("#problems .error"))`);
+  }
+  if (!listed) return failed("the diagnostics aren’t listed until the typing stops");
+  await evaluate(`(() => {
+    fixing.release();
+    document.getElementById("editor").setSelectionRange(${original.length}, ${original.length} + 6);
+    document.execCommand("delete");
+  })()`);
+  await poll(`Boolean(document.querySelector("#problems .clear")) || null`);
+
+  await evaluate(`(() => {
+    const list = document.getElementById("problems");
+    new MutationObserver(() => {
+      fixing.most = Math.max(fixing.most, list.querySelectorAll(".fix").length);
+    }).observe(list, { childList: true, subtree: true });
+    const editor = document.getElementById("editor");
+    const dot = editor.value.indexOf("·");
+    editor.setSelectionRange(dot, dot + 1);
+    document.execCommand("insertText", false, " ");
+  })()`);
+  if (!(await poll("fixing.most || null"))) return failed("a name without its dot was never offered a fix");
+  // Back and forth, with time for an answer between: the button is still the only one.
+  await evaluate(`document.execCommand("undo")`);
+  await delay(50);
+  await evaluate(`document.execCommand("redo")`);
+  await delay(500);
+  const most = await evaluate("fixing.most");
+  if (most !== 1) return failed(`one fault was offered ${most} fixes`);
+  await evaluate(`document.querySelector("#problems .fix")?.setAttribute("id", "the-fix")`);
+  await click(sessionId, evaluate, "the-fix");
+  const mended = await poll(`document.getElementById("editor").value === ${JSON.stringify(original)} || null`);
+  return { passed: mended === true, text: mended ? "a name without its dot is offered a fix, which mends it" : "Fix didn’t put the name’s dot back" };
 }
 
 /** Checks Tidy up to the first thing that doesn't hold, since each step starts where the last one left the page. */

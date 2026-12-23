@@ -407,6 +407,7 @@ const REDRAWN = { map_box() {}, map_text() {}, map_wire() {}, map_cell: (row, co
  * - `apply(doc, edit)`: the wasm export;
  * - `text()`: the editor's text; `write(text)`: replaces it as one undo step;
  * - `doc(text)`, `view(text)`: the revision of a text and its `readView`;
+ * - `repairs(text)`: the fixes a text is offered;
  * - `seed(doc)`: keeps an edit's revision for the reads that follow, and
  *   returns its text;
  * - `layout(text, edit)`: works Tidy or Inline out off the main thread and
@@ -1303,7 +1304,7 @@ export class Studio {
 
   /** F: the repair for the diagnostic at the cursor, or else for one the selection covers. */
   repairHere() {
-    const list = this.doc().repairs();
+    const list = this.host.repairs(this.text);
     const found = list.find((r) => same(r.at, this.cursor)) ?? list.find((r) => this.selection && covers(this.selection, r.at));
     if (!found) return void this.host.status("F fixes a diagnostic at the cursor that has a known fix, and there is none here.", "hint");
     return this.repair(found);
