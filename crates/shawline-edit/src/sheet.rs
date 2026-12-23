@@ -2,9 +2,7 @@
 //! box borders, where text sits, which blank cells a new wire must keep
 //! clear of, and the canonical glyph for a set of connections.
 
-use std::collections::HashSet;
-
-use shawline_grid::{Dir, Grid, Pos, Rect};
+use shawline_grid::{Cells, Dir, Grid, Pos, Rect};
 use shawline_shape::stroke::{E, N, S, W};
 use shawline_shape::{Diagram, EndKind};
 
@@ -19,13 +17,13 @@ pub(crate) fn perimeter(r: Rect) -> impl Iterator<Item = Pos> {
 
 /// Border cells of every box, title gaps included, plus divider rows and
 /// slipped cells: strokes that are never wire.
-pub(crate) fn borders(diagram: &Diagram) -> HashSet<Pos> {
-    let mut cells = HashSet::new();
+pub(crate) fn borders(diagram: &Diagram) -> Cells<bool> {
+    let mut cells = Cells::default();
     for b in &diagram.boxes {
-        cells.extend(perimeter(b.rect));
-        cells.extend(b.slips.iter().map(|s| s.at));
+        perimeter(b.rect).for_each(|p| cells.set(p, true));
+        b.slips.iter().for_each(|s| cells.set(s.at, true));
         for d in &b.dividers {
-            cells.extend((b.rect.left..=b.rect.right).map(|col| Pos::new(d.row, col)));
+            (b.rect.left..=b.rect.right).for_each(|col| cells.set(Pos::new(d.row, col), true));
         }
     }
     cells

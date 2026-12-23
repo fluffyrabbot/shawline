@@ -13,7 +13,7 @@
 use std::collections::{HashMap, HashSet};
 
 use shawline_doc::Doc;
-use shawline_grid::{Dir, Grid, Pos, Rect};
+use shawline_grid::{Cells, Dir, Grid, Pos, Rect};
 use shawline_shape::stroke::{self, Kind};
 use shawline_shape::{Diagram, EndKind, PortKind};
 
@@ -439,7 +439,7 @@ impl<'a> Mover<'a> {
             if there != ' ' {
                 let what = if diagram.text_at(q).is_some() {
                     "text"
-                } else if border.contains(&q) {
+                } else if border.get(q) {
                     "another box"
                 } else {
                     "a wire"
@@ -772,12 +772,12 @@ fn usable_from(end: &End, work: &Work, footprint: &HashSet<Pos>, targets: &HashS
 fn walk(
     grid: &Grid,
     diagram: &Diagram,
-    border: &HashSet<Pos>,
+    border: &Cells<bool>,
     start: Pos,
     facing: Dir,
 ) -> Chain {
     let strokes = &diagram.strokes;
-    let is_wire = |p: Pos| strokes.get(p).is_some() && !border.contains(&p);
+    let is_wire = |p: Pos| strokes.get(p).is_some() && !border.get(p);
     // A crossing's two axes are separate wires; this one owns `d`'s axis.
     let own = |p: Pos, d: Dir| -> u8 {
         let s = strokes.get(p).expect("wire cells are strokes");

@@ -42,11 +42,10 @@ mod room;
 mod sheet;
 mod wiring;
 
-use std::collections::HashSet;
 use std::fmt;
 
 use shawline_doc::Doc;
-use shawline_grid::{Code, Dir, Grid, Pos, Rect};
+use shawline_grid::{Cells, Code, Dir, Grid, Pos, Rect};
 use shawline_shape::{BoxShape, Diagram};
 pub use shawline_shape::structure::Mapping;
 
@@ -1207,7 +1206,7 @@ pub fn wire_sources(doc: &Doc) -> Vec<Option<Pos>> {
 struct Plain<'a> {
     grid: &'a Grid,
     diagram: &'a Diagram,
-    walls: HashSet<Pos>,
+    walls: Cells<bool>,
     /// The ends may sit where a wire meets a port.
     ends: [Pos; 2],
 }
@@ -1215,7 +1214,7 @@ struct Plain<'a> {
 impl<'a> Plain<'a> {
     fn new(grid: &'a Grid, diagram: &'a Diagram, from: Pos, to: Pos) -> Self {
         let mut walls = sheet::borders(diagram);
-        walls.extend(sheet::keep_clear(grid, diagram, |_, _| false).into_iter().map(|(_, p)| p));
+        sheet::keep_clear(grid, diagram, |_, _| false).into_iter().for_each(|(_, p)| walls.set(p, true));
         Self { grid, diagram, walls, ends: [from, to] }
     }
 
@@ -1228,7 +1227,7 @@ impl Terrain for Plain<'_> {
     fn cell(&self, p: Pos) -> Cell {
         if p.row >= self.grid.height()
             || p.col >= self.grid.width()
-            || (self.walls.contains(&p) && !self.ends.contains(&p))
+            || (self.walls.get(p) && !self.ends.contains(&p))
         {
             return Cell::Blocked;
         }

@@ -357,7 +357,7 @@ pub(crate) fn place_text(doc: &Doc, at: Pos, content: &str) -> Result<Edited, Re
     };
     let model = Model::new(grid, diagram);
     let cells: Vec<Pos> = (0..new.width).map(|k| Pos::new(p.row, p.col + k)).collect();
-    if cells.iter().any(|&c| grid.get(c) != ' ') || model.borders.iter().any(|b| cells.contains(b)) {
+    if cells.iter().any(|&c| grid.get(c) != ' ' || model.borders.get(c)) {
         return Err(refuse(RefusalKind::Blocked(Blockage::NoRoom), "the text would land on something; find a clear spot"));
     }
     let owner = (0..diagram.boxes.len())
@@ -392,7 +392,7 @@ pub(crate) fn place_text(doc: &Doc, at: Pos, content: &str) -> Result<Edited, Re
         // it, as a port meets its name. Any other border stroke, a node's
         // input arrowhead or output tee say, reads nothing across the gap.
         let meets = diagram.strokes.get(q).is_some_and(|s| {
-            s.kind == Kind::Arrow(dir.opposite()) || (!model.borders.contains(&q) && s.connects(dir.opposite()))
+            s.kind == Kind::Arrow(dir.opposite()) || (!model.borders.get(q) && s.connects(dir.opposite()))
         });
         let comment_swallows = new.kind == TextKind::Comment && dir == Dir::E && model.text_at(q).is_some();
         if meets || comment_swallows || (touching && model.text_at(q).is_some()) {

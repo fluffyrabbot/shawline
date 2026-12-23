@@ -15,7 +15,7 @@
 use std::collections::{HashMap, HashSet};
 
 use shawline_doc::Doc;
-use shawline_grid::{Dir, Grid, Pos, Rect};
+use shawline_grid::{Cells, Dir, Grid, Pos, Rect};
 use shawline_shape::stroke::Kind;
 use shawline_shape::structure::{
     Across, BoxPart, Mapping, Part, PortPart, Routing, Structure, TextPart,
@@ -156,7 +156,7 @@ fn branch(model: &Model, w: usize, start: Pos, facing: Dir) -> Branch {
             .filter(|&dir| {
                 p.step(dir).is_some_and(|q| {
                     cells.contains(&q)
-                        && !model.borders.contains(&q)
+                        && !model.borders.get(q)
                         && d.strokes.get(q).is_some_and(|s| s.connects(dir.opposite()))
                 })
             })
@@ -551,7 +551,7 @@ struct Wiring<'a> {
     along: HashMap<Pos, u32>,
     region: Rect,
     /// Cells no route may take.
-    blocked: HashSet<Pos>,
+    blocked: Cells<bool>,
     /// Every wire's end cells: never crossed or joined.
     ends: HashSet<Pos>,
     /// The line cell before each inline node's arrowhead: never crossed or
@@ -576,14 +576,14 @@ impl<'a> Wiring<'a> {
             if ancestors.contains(&i) || !r.intersects(&region) {
                 continue;
             }
-            blocked.extend(
-                (r.top..=r.bottom).flat_map(|row| (r.left..=r.right).map(move |c| Pos::new(row, c))),
-            );
+            (r.top..=r.bottom)
+                .flat_map(|row| (r.left..=r.right).map(move |c| Pos::new(row, c)))
+                .for_each(|p| blocked.set(p, true));
         }
         let sink_at = sink.map(|s| s.at);
         for (anchor, cell) in keep_clear(model.grid, d, |_, _| false) {
             if Some(anchor) != sink_at && anchor != source.goal {
-                blocked.insert(cell);
+                blocked.set(cell, true);
             }
         }
         // Room for every other text source's wire to start later.
@@ -595,7 +595,7 @@ impl<'a> Wiring<'a> {
             for k in 0..2 {
                 let p = Pos::new(text.pos.row, text.pos.col + text.width + k);
                 if model.grid.get(p) == ' ' {
-                    blocked.insert(p);
+                    blocked.set(p, true);
                 }
             }
         }
@@ -632,7 +632,7 @@ impl Terrain for Wiring<'_> {
         if p.row < r.top || p.row > r.bottom || p.col < r.left || p.col > r.right {
             return Cell::Blocked;
         }
-        if self.blocked.contains(&p)
+        if self.blocked.get(p)
             || self.own.contains(&p)
             || self.ends.contains(&p)
             || self.stretch.contains(&p)

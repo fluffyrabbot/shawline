@@ -6,9 +6,9 @@
 //! because edits run on half-built sheets: a constant whose wire was just
 //! removed is stray text to the parser, but still a source here.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use shawline_grid::{Dir, Grid, Pos, Rect};
+use shawline_grid::{Cells, Dir, Grid, Pos, Rect};
 use shawline_shape::stroke::Kind;
 use shawline_shape::structure::{self, Across, End};
 use shawline_shape::{Diagram, EndKind, Port, PortKind, TextKind};
@@ -104,7 +104,7 @@ pub(crate) type WiredSource = (Pos, Source, bool);
 pub(crate) struct Model<'a> {
     pub grid: &'a Grid,
     pub diagram: &'a Diagram,
-    pub borders: HashSet<Pos>,
+    pub borders: Cells<bool>,
     ports: HashMap<Pos, (usize, Port)>,
     /// Every wire's terms, in wire order.
     pub terms: Vec<Vec<Term>>,
@@ -200,7 +200,7 @@ impl<'a> Model<'a> {
             return false;
         }
         let Some(q) = gap.last().copied().unwrap_or(start).step(Dir::W) else { return false };
-        !self.borders.contains(&q)
+        !self.borders.get(q)
             && matches!(self.diagram.strokes.get(q).map(|s| s.kind), Some(Kind::Arrow(Dir::E)))
     }
 
@@ -404,7 +404,7 @@ impl<'a> Model<'a> {
 
     /// The inline node's word that a free arrowhead at `p` points at.
     pub(crate) fn inline_after(&self, p: Pos) -> Option<usize> {
-        if self.borders.contains(&p) || self.diagram.strokes.get(p)?.kind != Kind::Arrow(Dir::E) {
+        if self.borders.get(p) || self.diagram.strokes.get(p)?.kind != Kind::Arrow(Dir::E) {
             return None;
         }
         let t = across(self.grid, self.diagram, p, Dir::E).1?;
