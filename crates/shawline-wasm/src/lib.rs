@@ -728,6 +728,8 @@ fn edit_of(value: &JsValue) -> Result<Edit, String> {
         },
         "fix" => Edit::Fix(pos(value, "at")?),
         "add_default_arm" => Edit::AddDefaultArm(pos(value, "corner")?),
+        "tidy" => Edit::Tidy,
+        "inline" => Edit::Inline(pos(value, "at")?),
         other => return Err(format!("no edit {other}")),
     };
     Ok(edit)
@@ -860,6 +862,8 @@ fn edit_object(edit: &Edit) -> Object {
             put("corner", cell(*corner));
             "add_default_arm"
         }
+        Edit::Tidy => "tidy",
+        Edit::Inline(p) => at(p, "inline"),
     };
     put("kind", name.into());
     o

@@ -316,5 +316,7 @@ pub(crate) fn readdress_by(edit: &Edit, part: &impl Fn(Pos) -> Pos, place: &impl
         Edit::Restyle { corner, rounded } => Edit::Restyle { corner: f(corner), rounded },
         Edit::Fix(at) => Edit::Fix(f(at)),
         Edit::AddDefaultArm(corner) => Edit::AddDefaultArm(f(corner)),
+        Edit::Tidy => Edit::Tidy,
+        Edit::Inline(at) => Edit::Inline(f(at)),
     }
 }

@@ -11,6 +11,8 @@ repository.workspace = true
 shawline-grid.workspace = true
 # The wire router, shared with automatic layout.
 shawline-route.workspace = true
+# Tidy and Inline: automatic layout.
+shawline-layout.workspace = true
 shawline-shape.workspace = true
 # One revision of a sheet, read once (PLAN P8): every edit's input, its
 # canonical form, and the check on its result.

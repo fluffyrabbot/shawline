@@ -402,6 +402,10 @@ pub enum Edit {
     Fix(Pos),
     /// [`add_default_arm`].
     AddDefaultArm(Pos),
+    /// [`tidy`].
+    Tidy,
+    /// [`inline`].
+    Inline(Pos),
 }
 
 impl fmt::Display for Edit {
@@ -457,6 +461,8 @@ impl fmt::Display for Edit {
             }
             Edit::Fix(at) => write!(f, "fix {at}"),
             Edit::AddDefaultArm(corner) => write!(f, "add_default_arm {corner}"),
+            Edit::Tidy => write!(f, "tidy"),
+            Edit::Inline(at) => write!(f, "inline {at}"),
         }
     }
 }
@@ -510,6 +516,8 @@ pub fn apply(doc: &Doc, edit: &Edit) -> Result<Edited, Refusal> {
         Edit::Restyle { corner, rounded } => restyle(doc, *corner, *rounded),
         Edit::Fix(at) => fix(doc, *at),
         Edit::AddDefaultArm(corner) => add_default_arm(doc, *corner),
+        Edit::Tidy => tidy(doc),
+        Edit::Inline(at) => inline(doc, *at),
     }
 }
 
@@ -968,7 +976,9 @@ impl Edit {
             | Edit::SetPorts { corner: at, .. }
             | Edit::Restyle { corner: at, .. }
             | Edit::Fix(at)
-            | Edit::AddDefaultArm(at) => *at,
+            | Edit::AddDefaultArm(at)
+            | Edit::Inline(at) => *at,
+            Edit::Tidy => Pos::new(0, 0),
             Edit::Extract { picks, .. } => picks.first().copied().unwrap_or(Pos::new(0, 0)),
             Edit::Insert(i) | Edit::Delete(i) => i.at,
             Edit::MakeRoom(edit) => edit.at(),
@@ -1249,3 +1259,61 @@ mod tests_forgiving;
 mod tests_drawing;
 #[cfg(test)]
 mod tests_repair;
+
+/// Draws the whole sheet afresh by automatic layout
+/// ([`shawline_layout::relayout`]), as one edit: Studio's Tidy, and
+/// `shawline fmt --relayout`.
+///
+/// - **The program stays.** The same wiring, port order and evaluation
+///   order, and every word, comment and definition keeps its text and order.
+///   Nothing of the old placement stays: it is the one edit that moves the
+///   author's work, and only on request.
+/// - **The result is canonical** and has the input's codes.
+/// - **Refusals:** `Unreadable` when the sheet has errors, `Unsupported`
+///   when it is larger than the layout's limits, `Changed` when no drawing
+///   passed the layout's checks.
+pub fn tidy(doc: &Doc) -> Result<Edited, Refusal> {
+    let text = shawline_layout::relayout(doc).map_err(laid_out)?;
+    Ok(redrawn(doc, text))
+}
+
+/// Replaces the call whose box or word holds `at` with the body of the
+/// definition it calls, the inverse of [`extract`], as one edit
+/// ([`shawline_layout::inline`]):
+///
+/// - **The body** takes the call's place: each wire into the call now feeds
+///   what the body's input fed, and whatever read the call's outputs reads
+///   what fed the body's outputs. The body's nodes run where the call ran,
+///   in the body's own order.
+/// - **The caller is laid out afresh,** since the body rarely fits where
+///   the call was. Every other definition keeps its drawing.
+/// - **The definition goes** when nothing calls it any more and it isn't
+///   `·𐑥𐑱𐑯`, so inlining what was just extracted gives the sheet back.
+/// - **Refusals:** `Unreadable` when the sheet has errors, `Target` when
+///   `at` holds no call of a definition on the sheet, `Unsupported` when the
+///   caller would be larger than the layout's limits, `Changed` when no
+///   drawing passed the layout's checks.
+pub fn inline(doc: &Doc, at: Pos) -> Result<Edited, Refusal> {
+    let text = shawline_layout::inline(doc, at).map_err(|r| Refusal { at, ..laid_out(r) })?;
+    Ok(redrawn(doc, text))
+}
+
+/// A layout refusal in the edit contract's terms.
+fn laid_out(r: shawline_layout::Refusal) -> Refusal {
+    use shawline_layout::RefusalKind as L;
+    let kind = match r.kind {
+        L::Invalid => RefusalKind::Unreadable,
+        L::Target => RefusalKind::Target,
+        L::TooLarge => RefusalKind::Unsupported,
+        L::Failed => RefusalKind::Changed,
+    };
+    Refusal::new(Pos::new(0, 0), kind, r.reason)
+}
+
+/// A revision drawn afresh: parts are found again only by what they join,
+/// since nothing keeps its place.
+fn redrawn(doc: &Doc, text: String) -> Edited {
+    let new = Doc::new(text);
+    let map = mapped::map(mapped::before(doc), mapped::read(&new), |_| None);
+    Edited { doc: new, map, tidied: mapped::tidied(doc) }
+}
