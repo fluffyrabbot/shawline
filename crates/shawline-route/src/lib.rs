@@ -103,6 +103,8 @@ struct Node {
     /// The next step must go straight on: out of a port, or through a crossing.
     straight: bool,
     parent: Option<usize>,
+    /// What the route to here cost.
+    cost: u32,
 }
 
 type Key = (Pos, Option<Dir>, bool);
@@ -116,20 +118,117 @@ pub fn search(
     start: Start,
     budget: &mut usize,
 ) -> Result<Found, Miss> {
+    explore(terrain, start, budget, &|_| 0, Order::Cost, u32::MAX)
+}
+
+/// The route [`search`] finds to a goal of `terrain` reached by stepping
+/// into `target`, found with far less work when `target` is far away.
+///
+/// The search runs twice. First it heads for `target` (A\*, with
+/// [`estimate`] as the remaining cost) to learn the cheapest route's cost.
+/// Then it runs exactly as [`search`] does, but never queues a state whose
+/// cost so far plus its estimate passes that cost. The estimate never
+/// exceeds the cost left and grows by at most a step's cost per step, so
+/// no state on any cheapest route is left out, and the states kept are
+/// taken in [`search`]'s order: the route is the one [`search`] returns,
+/// ties included.
+///
+/// `terrain`'s goals must all be the single cell `target`, and every step
+/// into another cell must cost at least [`CELL`], as [`Cell::Free`] and
+/// [`Cell::Line`] do.
+///
+/// Where [`search`] would find a route within `budget`, this finds the
+/// same one and charges no more. Where it would find none, nor does this,
+/// at the same charge. Where it would give up, this gives up too, or finds
+/// the route [`search`] would with more budget. The first pass isn't
+/// charged, so the work of both together can reach twice `budget`.
+pub fn search_toward(
+    terrain: &impl Terrain,
+    start: Start,
+    target: Pos,
+    budget: &mut usize,
+) -> Result<Found, Miss> {
+    two_pass(terrain, start, budget, &|p| estimate(p, target))
+}
+
+/// States the first search of [`search_toward`] may take that [`search`]
+/// need not: those costing as much as the route, at `target` or beside it,
+/// where the estimate is 0. Five cells, at most eight states each.
+const MARGIN: usize = 40;
+
+/// [`search_toward`] with the estimate `h`.
+fn two_pass(terrain: &impl Terrain, start: Start, budget: &mut usize, h: &dyn Fn(Pos) -> u32) -> Result<Found, Miss> {
+    // The first search takes only states [`search`] takes before its
+    // goal, and at most `MARGIN` others.
+    let allowed = budget.saturating_add(MARGIN);
+    let mut left = allowed;
+    let best = match explore(terrain, start, &mut left, h, Order::Estimate, u32::MAX) {
+        Ok(best) => best,
+        Err(miss) => {
+            // With no route, both take every state reachable, once each.
+            let spent = allowed - left;
+            return Err(if miss == Miss::NoPath && spent <= *budget {
+                *budget -= spent;
+                Miss::NoPath
+            } else {
+                *budget = 0;
+                Miss::GaveUp
+            });
+        }
+    };
+    explore(terrain, start, budget, h, Order::Cost, best.cost)
+}
+
+/// A lower bound on the cost from `p` to a route ending by a step into
+/// `target`: every step but the last takes a cell, which costs at least
+/// [`CELL`], and the last costs at least nothing.
+pub fn estimate(p: Pos, target: Pos) -> u32 {
+    let steps = p.row.abs_diff(target.row) + p.col.abs_diff(target.col);
+    CELL.saturating_mul(u32::try_from(steps.saturating_sub(1)).unwrap_or(u32::MAX))
+}
+
+/// Which states a search takes first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Order {
+    /// The cheapest so far: Dijkstra's order, which [`search`] promises.
+    Cost,
+    /// The cheapest so far plus the estimate: A\*.
+    Estimate,
+}
+
+/// The search behind [`search`] and [`search_toward`]: states taken in
+/// `order`, ties to the one queued first, and no state queued whose cost
+/// plus `h` passes `bound`.
+fn explore(
+    terrain: &impl Terrain,
+    start: Start,
+    budget: &mut usize,
+    h: &dyn Fn(Pos) -> u32,
+    order: Order,
+    bound: u32,
+) -> Result<Found, Miss> {
+    // A\* breaks ties toward the goal, so it doesn't spread across ground
+    // where many routes cost the same.
+    let rank = |cost: u32, p: Pos| match order {
+        Order::Cost => (cost, 0),
+        Order::Estimate => (cost.saturating_add(h(p)), h(p)),
+    };
     let mut nodes = vec![Node {
         pos: start.pos,
         heading: start.heading,
         straight: start.straight,
         parent: None,
+        cost: 0,
     }];
     let mut best: HashMap<Key, u32> = HashMap::new();
     best.insert((start.pos, start.heading, start.straight), 0);
-    // (cost, sequence, node, is a goal)
+    // (rank, sequence, node, is a goal)
     let mut heap = BinaryHeap::new();
-    heap.push(Reverse((0u32, 0usize, 0usize, false)));
+    heap.push(Reverse((rank(0, start.pos), 0usize, 0usize, false)));
     let mut seq = 0;
 
-    while let Some(Reverse((cost, _, id, done))) = heap.pop() {
+    while let Some(Reverse((_, _, id, done))) = heap.pop() {
+        let cost = nodes[id].cost;
         if done {
             let mut path = Vec::new();
             let mut at = Some(id);
@@ -160,9 +259,13 @@ pub fn search(
                 _ => 0,
             };
             if let Some(join) = terrain.goal(q, d) {
+                let total = cost + bend + join;
+                if total > bound {
+                    continue;
+                }
                 seq += 1;
-                nodes.push(Node { pos: q, heading: Some(d), straight: false, parent: Some(id) });
-                heap.push(Reverse((cost + bend + join, seq, nodes.len() - 1, true)));
+                nodes.push(Node { pos: q, heading: Some(d), straight: false, parent: Some(id), cost: total });
+                heap.push(Reverse((rank(total, q), seq, nodes.len() - 1, true)));
                 continue;
             }
             let (step, through) = match terrain.cell(q) {
@@ -171,14 +274,19 @@ pub fn search(
                 _ => continue,
             };
             let next = cost + bend + step;
+            // Left out before it can mark the state as reached, so the
+            // states kept are queued exactly as without a bound.
+            if next.saturating_add(h(q)) > bound {
+                continue;
+            }
             let key = (q, Some(d), through);
             if best.get(&key).is_some_and(|&b| b <= next) {
                 continue;
             }
             best.insert(key, next);
             seq += 1;
-            nodes.push(Node { pos: q, heading: Some(d), straight: through, parent: Some(id) });
-            heap.push(Reverse((next, seq, nodes.len() - 1, false)));
+            nodes.push(Node { pos: q, heading: Some(d), straight: through, parent: Some(id), cost: next });
+            heap.push(Reverse((rank(next, q), seq, nodes.len() - 1, false)));
         }
     }
     Err(Miss::NoPath)
@@ -262,6 +370,137 @@ mod tests {
         assert_eq!(search(&field, from(0, 0), &mut budget), Err(Miss::GaveUp));
         // A walled-in start runs out of states, not budget.
         assert_eq!(search(&Field::new(".#G\n"), from(0, 0), &mut { BUDGET }), Err(Miss::NoPath));
+    }
+
+    /// A field of `rows` by `cols` from `seed`: mostly open, with walls
+    /// and crossable lines, and the goal somewhere.
+    fn random_field(seed: u64, rows: usize, cols: usize) -> (Field, Pos) {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let mut art: Vec<Vec<char>> = (0..rows)
+            .map(|_| {
+                (0..cols)
+                    .map(|_| match next() % 20 {
+                        0..=2 => '#',
+                        3 => '-',
+                        4 => '|',
+                        _ => '.',
+                    })
+                    .collect()
+            })
+            .collect();
+        let goal = Pos::new(next() as usize % rows, next() as usize % cols);
+        art[goal.row][goal.col] = 'G';
+        art[0][0] = '.';
+        let text: String = art.into_iter().map(|r| r.into_iter().collect::<String>() + "\n").collect();
+        (Field::new(&text), goal)
+    }
+
+    /// Starts in every corner of a field, free or straight out of a port.
+    fn starts(rows: usize, cols: usize) -> Vec<Start> {
+        let corners = [Pos::new(0, 0), Pos::new(0, cols - 1), Pos::new(rows - 1, 0), Pos::new(rows - 1, cols - 1)];
+        corners
+            .into_iter()
+            .flat_map(|pos| {
+                [Start { pos, heading: None, straight: false }]
+                    .into_iter()
+                    .chain(Dir::ALL.into_iter().map(move |d| Start { pos, heading: Some(d), straight: true }))
+            })
+            .collect()
+    }
+
+    /// Plain and two-pass searches from every start on `fields` random
+    /// fields, with the estimate `h`: how many disagree, on route or cost.
+    fn disagreements(fields: u64, h: &dyn Fn(Pos, Pos) -> u32) -> usize {
+        let mut differ = 0;
+        for seed in 0..fields {
+            let (field, goal) = random_field(seed, 9, 14);
+            for start in starts(9, 14) {
+                let plain = search(&field, start, &mut { BUDGET });
+                let toward = two_pass(&field, start, &mut { BUDGET }, &|p| h(p, goal));
+                if plain != toward {
+                    differ += 1;
+                }
+            }
+        }
+        differ
+    }
+
+    /// The goal cell of a field.
+    fn goal_of(field: &Field) -> Pos {
+        (0..field.rows.len())
+            .flat_map(|r| (0..field.rows[r].len()).map(move |c| Pos::new(r, c)))
+            .find(|&p| field.at(p) == 'G')
+            .expect("a goal")
+    }
+
+    #[test]
+    fn searching_toward_the_goal_takes_the_plain_route() {
+        // Ground where routes tie, so only the order in which states are
+        // taken decides between them: open ground, where a bend may go in
+        // any column; two equal ways round a block from the top-left
+        // corner. Then ground without ties: a walled room, a line to
+        // cross, a goal reached from behind.
+        let fields = [
+            "......\n......\n......\n.....G\n",
+            "...\n.#.\n..G\n",
+            "..........\n.########.\n.#..G...#.\n.#......#.\n.###..###.\n..........\n",
+            "...|...\n...|...\n...|..G\n...|...\n",
+            "G.....\n####..\n......\n",
+        ];
+        for art in fields {
+            let field = Field::new(art);
+            let (rows, cols) = (field.rows.len(), field.rows[0].len());
+            for start in starts(rows, cols) {
+                let (mut plain_left, mut left) = (BUDGET, BUDGET);
+                let plain = search(&field, start, &mut plain_left);
+                assert_eq!(search_toward(&field, start, goal_of(&field), &mut left), plain, "{start:?} on\n{art}");
+                assert!(left >= plain_left, "spent more from {start:?} on\n{art}");
+            }
+        }
+        assert_eq!(disagreements(300, &estimate), 0);
+    }
+
+    #[test]
+    fn searching_toward_the_goal_finds_no_route_where_there_is_none() {
+        let field = Field::new("..#...\n..#.G.\n..#...\n");
+        let (mut plain_left, mut left) = (BUDGET, BUDGET);
+        assert_eq!(search(&field, from(0, 0), &mut plain_left), Err(Miss::NoPath));
+        assert_eq!(search_toward(&field, from(0, 0), Pos::new(1, 4), &mut left), Err(Miss::NoPath));
+        assert_eq!(left, plain_left);
+        // With too little budget to see that, both give up.
+        let (mut plain_left, mut left) = (3, 3);
+        assert_eq!(search(&field, from(0, 0), &mut plain_left), Err(Miss::GaveUp));
+        assert_eq!(search_toward(&field, from(0, 0), Pos::new(1, 4), &mut left), Err(Miss::GaveUp));
+    }
+
+    #[test]
+    fn an_estimate_too_high_is_caught() {
+        // Four times the bound leaves out states on the cheapest routes.
+        assert!(disagreements(300, &|p, goal| 4 * estimate(p, goal)) > 0);
+    }
+
+    #[test]
+    fn searching_toward_the_goal_takes_less_work() {
+        // Forty cells along the middle row of open ground: the plain search
+        // spreads in every direction, the estimate keeps to the row.
+        let mut rows = vec![".".repeat(60); 30];
+        rows[15].replace_range(10..11, "G");
+        let field = Field::new(&(rows.join("\n") + "\n"));
+        let start = Start { pos: Pos::new(15, 50), heading: None, straight: false };
+        let goal = Pos::new(15, 10);
+        let (mut plain, mut toward, mut first) = (BUDGET, BUDGET, BUDGET);
+        let route = search(&field, start, &mut plain).unwrap();
+        assert_eq!(search_toward(&field, start, goal, &mut toward).unwrap(), route);
+        // Both passes count, though only the second is charged.
+        explore(&field, start, &mut first, &|p| estimate(p, goal), Order::Estimate, u32::MAX).unwrap();
+        let (plain, both) = (BUDGET - plain, 2 * BUDGET - toward - first);
+        assert!(both < plain / 2, "{both} against {plain}");
     }
 
     #[test]

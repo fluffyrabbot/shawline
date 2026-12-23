@@ -427,3 +427,22 @@ fn stacked_comments_stay_with_the_node_below_them() {
     assert_eq!(below.get(at.col), Some(&'┌'), "{once}");
     assert!(once.lines().nth(at.row + 2).expect("a line").contains('9'), "{once}");
 }
+
+#[test]
+fn the_two_pass_search_takes_the_plain_routes_on_generated_sheets() {
+    // Every search back to a source checks itself against the plain search
+    // in tests (`draw::toward_source`), so drawing these compares them.
+    use crate::generate::{Size, sheet};
+    let before = crate::draw::SHADOWED.with(std::cell::Cell::get);
+    let mut drawn = 0;
+    for (size, seeds) in [(Size::SMALL, 0..60), (Size::LARGE, 0..6)] {
+        for seed in seeds {
+            if crate::draw(&sheet(seed, size), &[]).is_ok() {
+                drawn += 1;
+            }
+        }
+    }
+    let compared = crate::draw::SHADOWED.with(std::cell::Cell::get) - before;
+    assert!(drawn >= 60, "only {drawn} of 66 sheets drawn");
+    assert!(compared >= 100, "only {compared} searches compared");
+}

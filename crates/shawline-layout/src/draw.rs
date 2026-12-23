@@ -3,7 +3,7 @@
 //! canonical glyphs.
 
 use shawline_grid::{Dir, Pos};
-use shawline_route::{CELL, CLEARANCE, Cell, Start, TEE, Terrain, search};
+use shawline_route::{CELL, CLEARANCE, Cell, Found, Miss, Start, TEE, Terrain, search, search_toward};
 
 use crate::model::{Def, End, Kind, Scope};
 use crate::place::{self, Laid, Shape, Spacing, SwitchShape, char_width};
@@ -658,26 +658,31 @@ impl Builder {
             let to_source = !have_trunk;
             let ground =
                 Ground { canvas: &self.canvas, net: j.net, scope: j.scope, trunk: to_source.then_some(j.source) };
-            let found = search(&ground, Start { pos: start, heading: Some(heading), straight: true }, &mut self.canvas.budget())
-                .inspect_err(|m| {
-                    let near: Vec<String> = [j.source, start]
-                        .iter()
-                        .flat_map(|&p| {
-                            std::iter::once(p).chain(Dir::ALL.iter().filter_map(move |&d| p.step(d)))
-                        })
-                        .map(|q| format!("{q:?}={:?}/{}", self.canvas.occ[q.row][q.col], self.canvas.scope[q.row][q.col]))
-                        .collect();
-                    self.canvas.dump(
-                        &format!(
-                            "{m:?} from {start:?} to the source at {:?}, net {} scope {} trunk {have_trunk}: {}",
-                            j.source,
-                            j.net,
-                            j.scope,
-                            near.join(" ")
-                        ),
-                        &[start, j.source],
-                    )
-                })?;
+            let start_at = Start { pos: start, heading: Some(heading), straight: true };
+            let found = if to_source {
+                toward_source(&ground, start_at, j.source)
+            } else {
+                search(&ground, start_at, &mut self.canvas.budget())
+            }
+            .inspect_err(|m| {
+                let near: Vec<String> = [j.source, start]
+                    .iter()
+                    .flat_map(|&p| {
+                        std::iter::once(p).chain(Dir::ALL.iter().filter_map(move |&d| p.step(d)))
+                    })
+                    .map(|q| format!("{q:?}={:?}/{}", self.canvas.occ[q.row][q.col], self.canvas.scope[q.row][q.col]))
+                    .collect();
+                self.canvas.dump(
+                    &format!(
+                        "{m:?} from {start:?} to the source at {:?}, net {} scope {} trunk {have_trunk}: {}",
+                        j.source,
+                        j.net,
+                        j.scope,
+                        near.join(" ")
+                    ),
+                    &[start, j.source],
+                )
+            })?;
             self.add_dirs(start, j.net, bit(toward));
             self.lay(&found.path, j.net);
             if to_source {
@@ -722,6 +727,33 @@ const CROWDED: u32 = 10;
 
 /// How many times the wiring starts again after a wire finds no path.
 const RETRIES: usize = 8;
+
+/// The route from `start` back to `source`, `ground`'s only goal, by the
+/// two-pass search. In the crate's tests the plain search runs beside it,
+/// and wherever that finds a route or finds none, both must agree on it
+/// and the two-pass search must spend no more.
+fn toward_source(ground: &Ground<'_>, start: Start, source: Pos) -> Result<Found, Miss> {
+    let budget = ground.canvas.budget();
+    let mut left = budget;
+    let found = search_toward(ground, start, source, &mut left);
+    #[cfg(test)]
+    {
+        let mut plain_left = budget;
+        let plain = search(ground, start, &mut plain_left);
+        if plain != Err(Miss::GaveUp) {
+            assert_eq!(found, plain, "the two-pass search left the plain one's route from {start:?} to {source:?}");
+            assert!(left >= plain_left, "the two-pass search spent more from {start:?} to {source:?}");
+            SHADOWED.with(|n| n.set(n.get() + 1));
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Searches back to a source that were checked against the plain search.
+    pub(crate) static SHADOWED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 struct Ground<'a> {
     canvas: &'a Canvas,
