@@ -11,7 +11,7 @@ How Shawline gets built: what is built in what order, who builds it, and how the
 | Name | Shawline | Points at the Shavian alphabet. The `shawline-` crate prefix follows from it. |
 | Execution | Bytecode VM (register-based) | Chosen up front. Its textual assembler also gives the VM an input that doesn't depend on any upstream crate. |
 | Glyphs | Procedural stroke skeletons | One geometric source drives both the SVG renderer and the Shawline Mono font, so stroke weight and proportions always agree. |
-| Formatter | Keeps the author's placement | Composition is the authored art; only local style is normalized (SPEC §11). `--relayout` comes later. |
+| Formatter | Keeps the author's placement | Composition is the authored art; only local style is normalized (SPEC §11). `--relayout` and Tidy redraw on request (Automatic layout, below). |
 | Source of truth | Grid text | Diffable, greppable and editable anywhere. Rendering is a view of the text, never what gets stored. |
 | Character set | Closed repertoire, every character one cell wide | One font can cover everything, so alignment never depends on font fallback. |
 | Verification | One golden corpus plus per-crate unit tests | A single oracle, checked once at each gate (see Orchestration). |
@@ -216,6 +216,28 @@ P0–P11 ✅ ─► P12.0 Front door ✅ ─► P12 Sharing (waves 1 and 2 ✅; 
 
 Faults found in 1 to 5 are fixed in P12 if they're small, and otherwise go to the backlog with their steps.
 
+### Automatic layout: Tidy, `fmt --relayout` and Inline (lead, before P13)
+
+**Goal:** from a program's graph to a clean canonical drawing. `shawline fmt --relayout` redraws a sheet, Studio's **Tidy** does the same as one undo step with a preview, and **Inline** is the inverse of Make definition (`Edit::Extract`). Chosen by the user on 22 December, to run overnight ahead of P13, which stays as planned.
+
+**Decisions.**
+
+| Decision | Choice | Rationale |
+|---|---|---|
+| Where it lives | A new crate, `shawline-layout`, over the AST: `relayout(&Doc)`, `inline(&Doc, Pos)` and `draw(&Sheet, &[Comment])`. The router moved out of `shawline-edit` into `shawline-route`, which both use | Layout draws directly rather than replaying Studio's edits, so `shawline-edit` can call it (Tidy, Inline) without a cycle. One router keeps wires looking the same whoever draws them. |
+| Algorithm | Layered (Sugiyama): parameters in layer 0, each item one layer right of its latest source, a source with no inputs pulled up to just before its first consumer (a result counts), results last. A switch whose other inputs come from earlier layers sits in its selector source's layer, right under it, so the selector drops straight into the ▼. A wire that spans layers holds a row in each (a dummy). Barycentre sweeps order each layer; rows come from difference constraints solved by Bellman-Ford, then wires are straightened by moving closed sets of rows, the drawing is compacted upward, and sets of rows settle toward the wires they bend to. Columns give each channel room for its jogs, and a channel nobody bends in is two cells. Switches are laid out bottom-up, each arm as a scope of its own. A constant with one arrowhead sits right before it (`0 ─▶`) | The standard method for dataflow drawings, and every step is deterministic. |
+| Evaluation order | Kept exactly. Every pair whose order SPEC §10's tie-break decides becomes a constraint on row-major word positions: the item taken must come before every other item ready then, and so must each constant it is the first consumer of. If the crossing-minimised order can't meet them, the layers are ordered by evaluation order, which always can | A drawing that reorders effects (`𐑕` prints) changes the program. |
+| What "the same program" means | `equiv::same_program`: the IR compared with every position erased, wire by wire, port by port and in evaluation order, with constants folded into their uses. A runtime error compares by its code and the node it maps to, since `.out` files record positions | Constants are placed by layout, and their place is invisible to the program. |
+| Checks before a drawing is returned | The drawing goes through the formatter, which straightens any wire the router took around a border's clearance. Then it must have no errors, be canonical (`fmt` leaves it as it is) and be the same program. Otherwise a wider spacing is tried, twice, and then the sheet is refused as a fault | Layout never hands back a drawing it hasn't checked. The formatter is the definition of canonical, so its straightening is the last step rather than a second router. |
+| Lints | Held to L001–L006 on corpus and example sheets. Generated sheets are held to zero errors, canonical form and the same program only | Some random programs can't meet the bends and crossings thresholds in any drawing. |
+| Tight wires | Left alone (the Backlog row stays). The router is shared, not changed | Chosen by the user earlier (`docs/PLAN.md` Backlog). |
+| The corpus | Not rewritten. Hand-drawn sheets stay as drawn; the layout is judged against them in the gallery | Composition is the authored art (Decisions, Formatter). |
+| Comments | A comment between definitions stays above the definition below it, and one beside a definition's box stays above that definition. A comment inside a definition gets a row of its own right above the node nearest it in the hand drawing, or the top of the body when that node is a switch, whose selector comes down from above | A comment describes what it sits beside. Corpus sheets have no comments inside definitions, so a unit test covers it. |
+| Inline | Works on the canonical form of the sheet. It splices the called body into the caller's graph, redraws only the caller with the layout, and removes the called definition when nothing else calls it (never `·𐑥𐑱𐑯`). Refused on a primitive or anything that isn't a call of a definition on the sheet | A body rarely fits where its node was, so the caller is redrawn; the rest of the sheet keeps its placement. |
+| Visual review | Agents look at rendered before/after sheets, name the ugly ones and say why, and the engine is improved from that. The user judges last, from the gallery | Chosen by the user for this campaign, over Principle 6's rule that no agent is asked about looks. |
+
+**Limits.** 48 nodes in a definition or arm, 400 in a sheet, switches 6 deep (`shawline-layout/src/lib.rs`). Past them the refusal suggests Make definition.
+
 ### P13: Studio Phase 3, the toy layer
 
 **Goal,** from the Studio doc's roadmap: a first-time player solves three challenges without help.
@@ -232,8 +254,7 @@ Not scheduled. Each was found or set aside at a gate. HISTORY.md has the context
 
 | Item | Why it waits |
 |---|---|
-| Tidy and `shawline fmt --relayout`: full automatic layout | A milestone of its own (SPEC §11). The router's tight wires (`│0`, a re-routed wire hugging a moved node) wait for it too: the user chose to keep them, since changing the router rewrites many corpus files. |
-| Inline, the inverse of extract | It lays a body out inside the caller, where there is rarely room, so it waits for Tidy. |
+| The router's tight wires (`│0`, a re-routed wire hugging a moved node) | The user chose to keep them, since changing the router rewrites many corpus files. Automatic layout shares the router and leaves them as they are. |
 | Dragging a wire's segments or bends, the knife, free typing on the canvas, copying as text | Outside Phase 2's chosen scope. The text pane covers free typing. |
 | Sound, off by default: each primitive has a soft tone, with mirror pairs a fixed interval apart, so a running program is faintly audible | Moved out of Phase 3 by the user (HISTORY.md, consolidation after P11). It needs step-through's timing (P13). |
 | A text outline of the drawing for screen readers | The drawing has a role and a name but no text equivalent of its boxes and wires. Its own design question, after touch. |

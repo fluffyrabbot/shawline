@@ -253,6 +253,7 @@ pub fn inline(doc: &Doc, at: Pos) -> Result<String, Refusal> {
             }
             let mut text = out.join("\n");
             text.push('\n');
+            let text = crate::finish(text);
             match crate::check(&text, &program) {
                 Ok(()) => return Ok(text),
                 Err(why) => last = why,

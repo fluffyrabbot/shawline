@@ -264,7 +264,9 @@ The formatter **keeps the author's placement**: every box and wire stays where i
 
 The formatter is idempotent: `fmt(fmt(x)) == fmt(x)`. It repeats its rules until nothing changes, because one fix can make room for another. It also preserves meaning: `parse(fmt(x))` is equivalent to `parse(x)`.
 
-Full automatic layout (`shawline fmt --relayout`) is a later milestone.
+`shawline fmt --relayout`, and **Tidy** in Studio, go further: they throw the placement away and draw the program afresh (`shawline-layout`). Definitions keep their order, stacked one under another, and so do top-level comments. Parameters enter on the left, results leave on the right, and each node sits one layer right of its latest source, except that a switch may sit right under the node that feeds its selector. The new drawing is canonical, has no errors, and is the same program: the same nodes, wires, port order and evaluation order (§10), compared with every position erased. A sheet with errors is refused, and so is one larger than the layout's limits (48 nodes in a definition or arm, 400 in a sheet, switches 6 deep), with a next step. A comment inside a definition stays above the node nearest it, or at the top of the body if that node is a switch.
+
+**Inline** is the inverse of **Make definition**. It replaces one node that calls a definition on the sheet with that definition's body, wired where the node's ports were, and redraws the calling definition with the same layout. The called definition is removed when nothing else calls it, unless it is `·𐑥𐑱𐑯`. The rest of the sheet keeps its placement.
 
 ## 12. Aesthetic lints
 
@@ -440,6 +442,8 @@ Every surface (Studio, the CLI, the language server and the VS Code extension) u
 | A sheet the reader made in Studio or opened from a link, as against an example | **your sheets**, listed under **Yours** | my files, documents, projects | — |
 | An address that carries a whole sheet's text (§17) | **link** | share URL, permalink, code | link (§17) |
 | A sheet drawn on a paper page with its definitions' names as the title | **poster** | print, export, image | — |
+| Redrawing a whole sheet from its program, placement thrown away | **tidy** | relayout, auto-layout, arrange | relayout (§11) |
+| Replacing a node with the body of the definition it calls, the inverse of **Make definition** | **Inline**, as an action. An inline node (§6) is a word on a wire and keeps its name | expand, unfold, flatten | inline (§11) |
 | Studio's grid of example sheets to open and change | **gallery** | showcase, templates, samples | — |
 
 | Part of a switch | Word | Not | What it is |

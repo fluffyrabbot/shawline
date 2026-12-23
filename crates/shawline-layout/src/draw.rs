@@ -52,6 +52,17 @@ enum Occ {
 pub(crate) enum Fault {
     /// A wire found no path.
     NoPath,
+    /// A wire's search ran out of budget.
+    GaveUp,
+}
+
+impl From<shawline_route::Miss> for Fault {
+    fn from(m: shawline_route::Miss) -> Self {
+        match m {
+            shawline_route::Miss::NoPath => Fault::NoPath,
+            shawline_route::Miss::GaveUp => Fault::GaveUp,
+        }
+    }
 }
 
 struct Canvas {
@@ -83,6 +94,27 @@ impl Canvas {
             self.block(Pos::new(p.row, p.col - 1));
         }
         self.block(Pos::new(p.row, p.col + char_width(s)));
+    }
+
+    /// Under `SHAWLINE_LAYOUT_DEBUG`, prints the canvas with `marks` as `@`.
+    fn dump(&self, why: &str, marks: &[Pos]) {
+        if std::env::var_os("SHAWLINE_LAYOUT_DEBUG").is_none() {
+            return;
+        }
+        eprintln!("-- {why}");
+        for (r, row) in self.chars.iter().enumerate() {
+            let line: String = row
+                .iter()
+                .enumerate()
+                .map(|(c, &ch)| match self.occ[r][c] {
+                    _ if marks.contains(&Pos::new(r, c)) => '@',
+                    Occ::Wire { dirs, .. } if ch == ' ' => glyph(dirs),
+                    Occ::Cross => '┼',
+                    _ => ch,
+                })
+                .collect();
+            eprintln!("{}", line.trim_end());
+        }
     }
 
     fn block(&mut self, p: Pos) {
@@ -142,10 +174,8 @@ pub(crate) fn sheet(defs: &[Def], comments: &[Comment], spacing: Spacing) -> Res
         }
         out.extend(rows);
     };
+    let mut drawn = Vec::with_capacity(defs.len());
     for (i, d) in defs.iter().enumerate() {
-        for c in comments.iter().filter(|c| c.place == CommentPlace::Before(i)) {
-            push_item(&mut out, vec![c.text.clone()]);
-        }
         let inside: Vec<(Option<usize>, &str)> = comments
             .iter()
             .filter_map(|c| match c.place {
@@ -153,8 +183,23 @@ pub(crate) fn sheet(defs: &[Def], comments: &[Comment], spacing: Spacing) -> Res
                 _ => None,
             })
             .collect();
-        let drawn = definition(d, &inside, spacing)?;
-        push_item(&mut out, drawn.rows);
+        drawn.push(definition(d, &inside, spacing)?.rows);
+    }
+    // Definitions near the widest one's width are widened to it, so their
+    // right borders line up.
+    let width = |rows: &[String]| rows[0].chars().position(|c| c == '╮').unwrap_or(0);
+    let widest = drawn.iter().map(|r| width(r)).max().unwrap_or(0);
+    for rows in &mut drawn {
+        let w = width(rows);
+        if w < widest && w * 5 >= widest * 4 {
+            widen(rows, w, widest - w);
+        }
+    }
+    for (i, rows) in drawn.into_iter().enumerate() {
+        for c in comments.iter().filter(|c| c.place == CommentPlace::Before(i)) {
+            push_item(&mut out, vec![c.text.clone()]);
+        }
+        push_item(&mut out, rows);
     }
     for c in comments.iter().filter(|c| c.place == CommentPlace::Before(defs.len())) {
         push_item(&mut out, vec![c.text.clone()]);
@@ -162,6 +207,21 @@ pub(crate) fn sheet(defs: &[Def], comments: &[Comment], spacing: Spacing) -> Res
     let mut text = out.join("\n");
     text.push('\n');
     Ok(text)
+}
+
+/// Moves a drawn definition's right border `by` cells right, from column
+/// `at`: its top and bottom and the wires into its results grow.
+fn widen(rows: &mut [String], at: usize, by: usize) {
+    let last = rows.len() - 1;
+    for (r, row) in rows.iter_mut().enumerate() {
+        let mut chars: Vec<char> = row.chars().collect();
+        if chars.len() <= at {
+            continue;
+        }
+        let fill = if r == 0 || r == last || chars[at] == '▶' { '─' } else { ' ' };
+        chars.splice(at..at, std::iter::repeat_n(fill, by));
+        *row = chars.into_iter().collect();
+    }
 }
 
 /// Draws one definition. Each note is a comment's text and the node of
@@ -279,6 +339,11 @@ impl Builder {
                     (vec![(Pos::new(p.row, p.col + w + 3), vec![])], vec![(Pos::new(p.row, p.col - 1), Dir::E)])
                 }
                 (Kind::Const(text, _), Shape::Const { width, .. }) => {
+                    // `1 ─▶`: the text, a space, and the result's approach.
+                    let p = match place.flush {
+                        Some(r) => Pos::new(results[r].0.row, results[r].0.col - 1 - width),
+                        None => p,
+                    };
                     self.canvas.text(p, text);
                     (vec![(Pos::new(p.row, p.col + width + 1), vec![])], vec![])
                 }
@@ -307,7 +372,7 @@ impl Builder {
                 .collect();
             // A constant right before its arrowhead is one cell of wire.
             if let End::Out(a, _) = net.from
-                && let Shape::Const { attached: true, .. } = laid.items[a].shape
+                && (matches!(laid.items[a].shape, Shape::Const { attached: true, .. }) || laid.items[a].flush.is_some())
             {
                 let cell = sinks[0].0;
                 self.canvas.chars[cell.row][cell.col] = '─';
@@ -444,8 +509,28 @@ impl Builder {
             (bent, len)
         };
         jobs.sort_by_key(|j| (span(j), j.net));
-        for j in &jobs {
-            self.route(j)?;
+        // A wire that finds no path is ripped up with everything routed so
+        // far, and the wiring starts again with it among the first.
+        let reserved = self.canvas.occ.clone();
+        let mut first: Vec<usize> = Vec::new();
+        for attempt in 0.. {
+            let order: Vec<usize> = first.iter().copied().chain((0..jobs.len()).filter(|k| !first.contains(k))).collect();
+            let mut failed = None;
+            for &k in &order {
+                if let Err(fault) = self.route(&jobs[k]) {
+                    failed = Some((k, fault));
+                    break;
+                }
+            }
+            match failed {
+                None => break,
+                Some((_, fault)) if attempt == RETRIES => return Err(fault),
+                Some((k, _)) => {
+                    self.canvas.occ = reserved.clone();
+                    first.retain(|&f| f != k);
+                    first.insert(0, k);
+                }
+            }
         }
         for r in 0..self.canvas.rows() {
             for c in 0..self.canvas.cols() {
@@ -462,14 +547,38 @@ impl Builder {
     fn route(&mut self, j: &Job) -> Result<(), Fault> {
         // A branch level with the source goes first, straight. Otherwise
         // the one that reaches farthest from the source's row goes first,
-        // as a spine for the others to join.
-        let mut sinks = j.sinks.clone();
-        sinks.sort_by_key(|(p, d)| {
-            let level = p.row == j.source.row && *d == Dir::E;
-            (!level, std::cmp::Reverse(p.row.abs_diff(j.source.row)), p.col.abs_diff(j.source.col), p.row, p.col)
+        // as a spine for the others to join. If the others can't join it,
+        // the nearest goes first instead, and then the sinks in reverse.
+        let level = |p: Pos, d: Dir| p.row == j.source.row && d == Dir::E;
+        let mut far = j.sinks.clone();
+        far.sort_by_key(|&(p, d)| {
+            (!level(p, d), std::cmp::Reverse(p.row.abs_diff(j.source.row)), p.col.abs_diff(j.source.col), p.row, p.col)
         });
+        let mut near = j.sinks.clone();
+        near.sort_by_key(|&(p, d)| (!level(p, d), p.row.abs_diff(j.source.row), p.col.abs_diff(j.source.col), p.row, p.col));
+        let mut back = far.clone();
+        back.reverse();
+        let saved = self.canvas.occ.clone();
+        let mut fault = Fault::NoPath;
+        for (i, sinks) in [far, near, back].iter().enumerate() {
+            if i > 0 && sinks.len() < 2 {
+                break;
+            }
+            match self.route_in(j, sinks) {
+                Ok(()) => return Ok(()),
+                Err(f) => {
+                    self.canvas.occ = saved.clone();
+                    fault = f;
+                }
+            }
+        }
+        Err(fault)
+    }
+
+    /// Routes `j`'s branches to its sinks in the order given.
+    fn route_in(&mut self, j: &Job, sinks: &[(Pos, Dir)]) -> Result<(), Fault> {
         let mut have_trunk = false;
-        for &(start, toward) in &sinks {
+        for &(start, toward) in sinks {
             if start == j.source {
                 self.add_dirs(start, j.net, W | bit(toward));
                 have_trunk = true;
@@ -480,7 +589,25 @@ impl Builder {
             let ground =
                 Ground { canvas: &self.canvas, net: j.net, scope: j.scope, trunk: to_source.then_some(j.source) };
             let found = search(&ground, Start { pos: start, heading: Some(heading), straight: true }, &mut { BUDGET })
-                .map_err(|_| Fault::NoPath)?;
+                .inspect_err(|m| {
+                    let near: Vec<String> = [j.source, start]
+                        .iter()
+                        .flat_map(|&p| {
+                            std::iter::once(p).chain(Dir::ALL.iter().filter_map(move |&d| p.step(d)))
+                        })
+                        .map(|q| format!("{q:?}={:?}/{}", self.canvas.occ[q.row][q.col], self.canvas.scope[q.row][q.col]))
+                        .collect();
+                    self.canvas.dump(
+                        &format!(
+                            "{m:?} from {start:?} to the source at {:?}, net {} scope {} trunk {have_trunk}: {}",
+                            j.source,
+                            j.net,
+                            j.scope,
+                            near.join(" ")
+                        ),
+                        &[start, j.source],
+                    )
+                })?;
             self.add_dirs(start, j.net, bit(toward));
             self.lay(&found.path, j.net);
             if to_source {
@@ -490,8 +617,7 @@ impl Builder {
         }
         for &m in &j.merges {
             let ground = Ground { canvas: &self.canvas, net: j.net, scope: j.scope, trunk: None };
-            let found = search(&ground, Start { pos: m, heading: Some(Dir::E), straight: true }, &mut { BUDGET })
-                .map_err(|_| Fault::NoPath)?;
+            let found = search(&ground, Start { pos: m, heading: Some(Dir::E), straight: true }, &mut { BUDGET })?;
             self.add_dirs(m, j.net, W);
             self.lay(&found.path, j.net);
         }
@@ -520,6 +646,12 @@ impl Builder {
 
 /// The budget for one wire's search.
 const BUDGET: usize = 400_000;
+
+/// The extra cost of a tee right beside another.
+const CROWDED: u32 = 10;
+
+/// How many times the wiring starts again after a wire finds no path.
+const RETRIES: usize = 8;
 
 struct Ground<'a> {
     canvas: &'a Canvas,
@@ -574,9 +706,20 @@ impl Terrain for Ground<'_> {
         match self.canvas.occ[p.row][p.col] {
             Occ::Wire { net, dirs, forced: false } if net == self.net => {
                 // A straight cell or a corner gains a third arm: a tee.
+                // Beside another tee it reads as a crossing, so it costs
+                // more there.
                 let arm = bit(heading.opposite());
                 if dirs.count_ones() == 2 && dirs & arm == 0 {
-                    Some(TEE + CELL)
+                    let crowded = Dir::ALL.iter().any(|&d| {
+                        dirs & bit(d) != 0
+                            && p.step(d).is_some_and(|q| {
+                                q.row < self.canvas.rows()
+                                    && q.col < self.canvas.cols()
+                                    && matches!(self.canvas.occ[q.row][q.col],
+                                        Occ::Wire { net, dirs: e, .. } if net == self.net && e.count_ones() >= 3)
+                            })
+                    });
+                    Some(TEE + CELL + if crowded { CROWDED } else { 0 })
                 } else {
                     None
                 }

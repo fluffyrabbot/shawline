@@ -173,12 +173,19 @@ fn lay(defs: &[model::Def], comments: &[Comment], program: &shawline_ir::ir::Pro
     let mut spacing = place::Spacing::TIGHT;
     let mut last = String::new();
     for _ in 0..3 {
-        match draw::sheet(defs, comments, spacing) {
+        match draw::sheet(defs, comments, spacing).map(finish) {
             Ok(text) => match check(&text, program) {
                 Ok(()) => return Ok(text),
                 Err(why) => {
                     if std::env::var_os("SHAWLINE_LAYOUT_DEBUG").is_some() {
                         eprintln!("-- failed ({why}):\n{text}");
+                        if let Some(f) = Doc::new(text.as_str()).formatted() {
+                            for (i, (a, b)) in text.lines().zip(f.lines()).enumerate() {
+                                if a != b {
+                                    eprintln!("-- line {}:\n   {a}\n-> {b}", i + 1);
+                                }
+                            }
+                        }
                     }
                     last = why;
                 }
@@ -193,6 +200,16 @@ fn lay(defs: &[model::Def], comments: &[Comment], program: &shawline_ir::ir::Pro
             "Automatic layout couldn't draw this sheet ({last}), so nothing changed. This is a fault in Shawline, not in the sheet."
         ),
     })
+}
+
+/// The drawing as the formatter leaves it. The router keeps clear of
+/// borders where it can, so a long wire on the row by a border may take a
+/// detour the formatter straightens.
+pub(crate) fn finish(text: String) -> String {
+    match Doc::new(text.as_str()).formatted() {
+        Some(f) if f != text => f.to_owned(),
+        _ => text,
+    }
 }
 
 /// Every check a drawing must pass before it is returned.

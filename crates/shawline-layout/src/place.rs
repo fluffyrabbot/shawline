@@ -56,6 +56,9 @@ pub(crate) struct Place {
     pub row: usize,
     pub col: usize,
     pub shape: Shape,
+    /// A constant whose one wire runs straight to result `.0`: it sits
+    /// right before the result's arrowhead, wherever the border is drawn.
+    pub flush: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -541,15 +544,24 @@ pub(crate) fn scope(scope: &Scope, param_reach: usize, spacing: Spacing, notes: 
         // unless a switch's arms merge in it.
         let merges = layers[l - 1].iter().any(|&v| matches!(verts[v].v, V::Item(a) if matches!(&shapes[a], Shape::Switch(sw) if sw.arms.len() > 1)));
         let jogged = jogs(l);
-        let base = if jogged == 0 && !merges {
+        let mut base = if jogged == 0 && !merges {
             if l == last { 3 } else { 2 }
         } else if l == last {
             spacing.base + 1
         } else {
             spacing.base
         };
+        // An unused output keeps clear of the next box, so it doesn't read
+        // as a broken wire.
+        let unused = layers[l - 1].iter().any(|&v| match verts[v].v {
+            V::Item(a) => (0..scope.items[a].outputs).any(|k| !scope.nets.iter().any(|net| net.from == End::Out(a, k))),
+            _ => false,
+        });
+        if unused {
+            base = base.max(4);
+        }
         let tracks = spacing.track * jogged;
-        let channel = (base + tracks).max(if consts > 0 { consts + 2 + tracks } else { 0 });
+        let channel = (base + tracks).max(if consts > 0 { consts + 3 + tracks } else { 0 });
         x[l] = reach[l - 1] + channel;
         if l == 1 && scope.params == 0 {
             // Nothing comes in from the border: start two cells in, past a
@@ -595,7 +607,18 @@ pub(crate) fn scope(scope: &Scope, param_reach: usize, spacing: Spacing, notes: 
                 (row, x[layer[b]] - 2 - width)
             }
         };
-        items.push(Place { row, col, shape: sh.clone() });
+        // A constant feeding only a result on its own row moves up to the
+        // border when no wire bends in the last channel to cross its way.
+        let to: Option<&[End]> = scope.nets.iter().find(|net| net.from == End::Out(a, 0)).map(|net| net.to.as_slice());
+        let flush = match (sh, attached[a], to) {
+            (Shape::Const { .. }, None, Some([End::Result(r)]))
+                if layer[a] + 1 == last && jogs(last) == 0 && tops[vid_result[*r]] == row =>
+            {
+                Some(*r)
+            }
+            _ => None,
+        };
+        items.push(Place { row, col, shape: sh.clone(), flush });
     }
     Laid {
         width,
@@ -653,7 +676,67 @@ fn order(verts: &[Vert], segs: &[Seg], mut layers: Vec<Vec<usize>>, above: &Hash
             best = layers.clone();
         }
     }
+    transpose(verts, segs, &mut best, above);
     best
+}
+
+/// Swaps neighbours within a layer while that removes crossings with the
+/// layers either side, keeping every pair in `above` in order.
+fn transpose(verts: &[Vert], segs: &[Seg], layers: &mut [Vec<usize>], above: &HashSet<(usize, usize)>) {
+    let n = layers.len();
+    if n < 3 {
+        return;
+    }
+    // The segments between layers l-1 and l, by l.
+    let mut between: Vec<Vec<&Seg>> = vec![Vec::new(); n];
+    for s in segs.iter().filter(|s| verts[s.a].layer != verts[s.b].layer) {
+        between[verts[s.b].layer].push(s);
+    }
+    let mut idx = vec![0usize; verts.len()];
+    for l in layers.iter() {
+        for (i, &v) in l.iter().enumerate() {
+            idx[v] = i;
+        }
+    }
+    let count = |idx: &[usize], list: &[&Seg]| -> usize {
+        let at = |s: &Seg| {
+            (idx[s.a] as f64 + s.a_off.max(0) as f64 * 0.01, idx[s.b] as f64 + s.b_off.max(0) as f64 * 0.01)
+        };
+        let mut c = 0;
+        for i in 0..list.len() {
+            let a = at(list[i]);
+            for t in &list[i + 1..] {
+                let b = at(t);
+                if (a.0 - b.0) * (a.1 - b.1) < 0.0 {
+                    c += 1;
+                }
+            }
+        }
+        c
+    };
+    for _ in 0..4 {
+        let mut better = false;
+        for l in 1..n - 1 {
+            for i in 0..layers[l].len().saturating_sub(1) {
+                let (u, v) = (layers[l][i], layers[l][i + 1]);
+                if above.contains(&(u, v)) {
+                    continue;
+                }
+                let was = count(&idx, &between[l]) + count(&idx, &between[l + 1]);
+                idx.swap(u, v);
+                let now = count(&idx, &between[l]) + count(&idx, &between[l + 1]);
+                if now < was {
+                    layers[l].swap(i, i + 1);
+                    better = true;
+                } else {
+                    idx.swap(u, v);
+                }
+            }
+        }
+        if !better {
+            break;
+        }
+    }
 }
 
 /// Sorts `layer` by `key`, keeping every pair in `above` in order.
@@ -723,7 +806,11 @@ fn constraints(
             }
             // Ports on a border may sit on consecutive rows.
             let ports = matches!((verts[a].v, verts[b].v), (V::Result(_), V::Result(_)) | (V::Param(_), V::Param(_)));
-            let mut gap = if ports { 0 } else { spacing.gap };
+            // A wire on the top or bottom edge of a stack runs right along
+            // the box next to it, as the router would draw it anyway.
+            let edge = (matches!(verts[b].v, V::Dummy(_)) && l.last() == Some(&b) && matches!(verts[a].v, V::Item(_)))
+                || (matches!(verts[a].v, V::Dummy(_)) && l.first() == Some(&a) && matches!(verts[b].v, V::Item(_)));
+            let mut gap = if ports || edge { 0 } else { spacing.gap };
             if verts[b].is_switch && verts[b].under != Some(a) {
                 gap += 2;
             }
