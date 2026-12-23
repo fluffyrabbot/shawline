@@ -1,6 +1,6 @@
 //! SPEC §12: the aesthetic lints `L001`–`L006`.
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use shawline_grid::{Diagnostic, Dir, Grid, Pos};
 use shawline_shape::stroke::{E, Kind, N, S, W};
@@ -75,9 +75,15 @@ fn bends(diagram: &Diagram, found: &mut Vec<Diagnostic>) {
                 _ => {}
             }
         }
+        // Each search covers the whole wire, and a wire half drawn can have
+        // many sources and no sink.
+        if sinks.is_empty() {
+            continue;
+        }
         let most = sources
             .iter()
-            .flat_map(|s| sinks.iter().filter_map(move |k| path_bends(diagram, w, s, k)))
+            .filter_map(|s| Paths::from(diagram, w, s))
+            .flat_map(|paths| sinks.iter().filter_map(move |k| paths.bends(k)))
             .max();
         if let Some(n) = most.filter(|&n| n > THRESHOLDS.max_bends) {
             let message = format!("wire bends {n} times between its source and a sink");
@@ -86,56 +92,71 @@ fn bends(diagram: &Diagram, found: &mut Vec<Diagnostic>) {
     }
 }
 
-/// The bends on the path through `w` from `source` to `sink`, counting a
-/// turn into or out of the ports at either end.
-fn path_bends(diagram: &Diagram, w: &Wire, source: &WireEnd, sink: &WireEnd) -> Option<usize> {
-    let cells: HashSet<Pos> = w.cells.iter().copied().collect();
-    // A crossing is two nodes, one per axis, as in the tracer.
-    let node = |p: Pos, d: Dir| -> Option<(Pos, u8)> {
-        let s = diagram.strokes.get(p)?;
+/// The paths through wire `w` from one of its sources, found breadth
+/// first. A node is a cell of `w` and the directions it owns there; a
+/// crossing is two nodes, one per axis, as in the tracer. Nodes are
+/// numbered by their cell's place in `w.cells`, which is sorted, so no
+/// table is keyed by cell.
+struct Paths<'a> {
+    diagram: &'a Diagram,
+    w: &'a Wire,
+    source: WireEnd,
+    /// By node: whether the search reached it, and the node and step it
+    /// was reached by. The source's node has no step.
+    came: Vec<(bool, Option<(usize, Dir)>)>,
+}
+
+impl<'a> Paths<'a> {
+    fn from(diagram: &'a Diagram, w: &'a Wire, source: &WireEnd) -> Option<Self> {
+        let mut paths = Paths { diagram, w, source: *source, came: vec![(false, None); 2 * w.cells.len()] };
+        let start = paths.node(source.pos, source.facing)?;
+        paths.came[start.0].0 = true;
+        let mut queue = VecDeque::from([start]);
+        while let Some((n, p, mask)) = queue.pop_front() {
+            for d in Dir::ALL.into_iter().filter(|d| mask & d.bit() != 0) {
+                let joins = |q: &Pos| diagram.strokes.get(*q).is_some_and(|s| s.connects(d.opposite()));
+                let Some(m) = p.step(d).filter(joins).and_then(|q| paths.node(q, d.opposite())) else {
+                    continue;
+                };
+                if !paths.came[m.0].0 {
+                    paths.came[m.0] = (true, Some((n, d)));
+                    queue.push_back(m);
+                }
+            }
+        }
+        Some(paths)
+    }
+
+    /// The node of cell `p` that owns direction `d`, with its cell and the
+    /// directions it owns.
+    fn node(&self, p: Pos, d: Dir) -> Option<(usize, Pos, u8)> {
+        let s = self.diagram.strokes.get(p)?;
         let mask = match (s.kind, d.is_horizontal()) {
             (Kind::Crossing, true) => E | W,
             (Kind::Crossing, false) => N | S,
             _ => s.conn,
         };
-        Some((p, mask))
-    };
-    let start = node(source.pos, source.facing)?;
-    let goal = node(sink.pos, sink.facing)?;
-    let mut came: HashMap<(Pos, u8), ((Pos, u8), Dir)> = HashMap::new();
-    let mut queue = VecDeque::from([start]);
-    let mut seen = HashSet::from([start]);
-    while let Some(n @ (p, mask)) = queue.pop_front() {
-        if n == goal {
-            break;
+        // None for a stroke beside the wire that isn't one of its cells.
+        let i = self.w.cells.binary_search(&p).ok()?;
+        Some((2 * i + usize::from(mask == N | S), p, mask))
+    }
+
+    /// The bends on the path from the source to `sink`, counting a turn
+    /// into or out of the ports at either end.
+    fn bends(&self, sink: &WireEnd) -> Option<usize> {
+        let goal = self.node(sink.pos, sink.facing)?.0;
+        if !self.came[goal].0 {
+            return None;
         }
-        for d in Dir::ALL.into_iter().filter(|d| mask & d.bit() != 0) {
-            let Some(q) = p.step(d).filter(|q| cells.contains(q)) else {
-                continue;
-            };
-            if !diagram.strokes.get(q).is_some_and(|s| s.connects(d.opposite())) {
-                continue;
-            }
-            let Some(m) = node(q, d.opposite()) else {
-                continue;
-            };
-            if seen.insert(m) {
-                came.insert(m, (n, d));
-                queue.push_back(m);
-            }
+        let mut moves = vec![sink.facing];
+        let mut at = goal;
+        while let (_, Some((prev, d))) = self.came[at] {
+            moves.push(d);
+            at = prev;
         }
+        moves.push(self.source.facing.opposite());
+        Some(moves.windows(2).filter(|m| m[0] != m[1]).count())
     }
-    if !seen.contains(&goal) {
-        return None;
-    }
-    let mut moves = vec![sink.facing];
-    let mut at = goal;
-    while let Some(&(prev, d)) = came.get(&at) {
-        moves.push(d);
-        at = prev;
-    }
-    moves.push(source.facing.opposite());
-    Some(moves.windows(2).filter(|m| m[0] != m[1]).count())
 }
 
 /// L004 and L005, per definition: crossings and ink density.
