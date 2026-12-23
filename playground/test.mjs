@@ -2572,6 +2572,7 @@ test("T tidies the sheet as one undo step, formatting included, says so, and Tid
   press("T");
   assert.equal(host.steps.length, 1, "a tidy sheet is left as it is");
   assert.deepEqual(host.statuses.at(-1), ["The sheet is already tidy.", "hint"]);
+  assert.equal(studio.tidy(), "The sheet is already tidy.", "the button says it beside itself too");
   assert.equal(tidies(), 2, "a new revision is laid out once");
   press("t");
   assert.equal(tidies(), 2);
@@ -2586,6 +2587,7 @@ test("T on a sheet with errors writes nothing and says why in the status line", 
   assert.equal(kind, "refused");
   assert.match(said, /^This sheet has errors.*Fix the errors first\.$/);
   assert.equal(host.sent.filter((e) => e.kind === "tidy").length, 1);
+  assert.equal(studio.tidy(), said, "the button says it beside itself too");
 });
 
 test("N inlines a selected call of a definition, as the inspector's Inline does, and says the definition went", () => {

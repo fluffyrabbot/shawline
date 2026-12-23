@@ -2377,7 +2377,10 @@ function ghostOn(button, sheet) {
 ghostOn($("tidy"), () => studio.laidOut({ kind: "tidy" }));
 $("tidy").addEventListener("click", () => {
   layoutGhost?.leave();
-  studio?.tidy();
+  // Said beside the button too, as Format does: on a narrow window the
+  // drawing's status line can be below the fold.
+  const said = studio?.tidy();
+  if (said) note(said);
 });
 
 $("theme").addEventListener("click", () => {

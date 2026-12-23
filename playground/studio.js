@@ -1341,16 +1341,19 @@ export class Studio {
   /**
    * T, or Tidy: draws the whole sheet afresh by automatic layout, the
    * program unchanged, as one undo step. Refused (errors in the sheet, or
-   * one too large), the status line says why.
+   * one too large), the status line says why. Returns what it said.
    */
   tidy() {
     const edit = { kind: "tidy" };
     const result = this.layout(edit);
-    if (!result.ok) return void this.host.status(result.reason, "refused");
-    if (result.doc.text === this.text) return void this.host.status("The sheet is already tidy.", "hint");
+    const said = (words, kind) => {
+      this.host.status(words, kind);
+      return words;
+    };
+    if (!result.ok) return said(result.reason, "refused");
+    if (result.doc.text === this.text) return said("The sheet is already tidy.", "hint");
     this.laidDown(edit);
-    this.host.status("Tidied the sheet: the program is unchanged.", "hint");
-    return true;
+    return said("Tidied the sheet: the program is unchanged.", "hint");
   }
 
   /**
