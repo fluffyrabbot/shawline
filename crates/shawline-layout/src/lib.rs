@@ -15,7 +15,8 @@
 //!   same port order, and the same evaluation order (SPEC §10), so a run
 //!   prints the same output or fails with the same code at the same node.
 //! - **The drawing is canonical.** Formatting it changes nothing, and it has
-//!   no diagnostics beyond the input's warnings.
+//!   no errors. It may have lints the input hadn't: a dense program may not
+//!   fit the bend and crossing thresholds (PLAN's Lints row).
 //! - **Words stay.** Each definition, node, inline node, constant, port name,
 //!   guard and comment keeps its text. An inline node stays inline and a
 //!   boxed `𐑯𐑦𐑤` stays boxed.
@@ -41,7 +42,7 @@ use std::fmt;
 use shawline_doc::Doc;
 use shawline_grid::{Grid, Pos};
 use shawline_shape::{Diagram, TextKind};
-use shawline_syntax::ast::{Literal, Sheet};
+use shawline_syntax::ast::{Literal, NodeKind, Sheet};
 
 pub use inline::inline;
 
@@ -163,16 +164,17 @@ pub fn draw(sheet: &Sheet, comments: &[Comment]) -> Result<String, Refusal> {
 /// Lays out `defs`, loosening the spacing until a drawing passes every
 /// check.
 fn lay(defs: &[model::Def], comments: &[Comment], program: &shawline_ir::ir::Program) -> Result<String, Refusal> {
-    if let Some(why) = too_large(defs) {
+    if let Some(why) = too_large(defs, true) {
         return Err(Refusal { kind: RefusalKind::TooLarge, reason: format!("This sheet is too large to lay out: {why}") });
     }
     let expected = Expected { program, words: words(defs), comments: comments.iter().map(|c| c.text.clone()).collect() };
     settle(&expected, "Automatic layout couldn't draw this sheet", |spacing| draw::sheet(defs, comments, spacing))
 }
 
-/// Which of the layout's limits `defs` pass, as the end of a sentence
-/// naming a next step, or `None` within them all.
-pub(crate) fn too_large(defs: &[model::Def]) -> Option<String> {
+/// Which of the layout's limits `defs`, drawn together, pass, as the end
+/// of a sentence naming a next step, or `None` within them all. `sheet`
+/// says they are the whole sheet rather than one definition redrawn.
+pub(crate) fn too_large(defs: &[model::Def], sheet: bool) -> Option<String> {
     let make = "Move part of it into a definition of its own first (Make definition, in Studio).";
     for d in defs {
         let widest = model::widest(&d.body);
@@ -191,10 +193,13 @@ pub(crate) fn too_large(defs: &[model::Def]) -> Option<String> {
         }
     }
     let total: usize = defs.iter().map(|d| model::count(&d.body)).sum();
-    (total > MAX_SHEET_NODES).then(|| {
-        format!(
-            "it has {total} nodes, and automatic layout draws at most {MAX_SHEET_NODES} in a sheet. Move some definitions to a sheet of their own first."
-        )
+    (total > MAX_SHEET_NODES).then(|| match defs {
+        [d] if !sheet => {
+            format!("·{} has {total} nodes, and automatic layout draws at most {MAX_SHEET_NODES} at once. {make}", d.name)
+        }
+        _ => format!(
+            "the sheet has {total} nodes, and automatic layout draws at most {MAX_SHEET_NODES} at once. Move some definitions to a sheet of their own first."
+        ),
     })
 }
 
@@ -335,7 +340,26 @@ pub(crate) fn located(grid: &Grid, diagram: &Diagram, sheet: &Sheet) -> Vec<(Pos
         let text: String = (0..t.width).map(|k| grid.get(Pos::new(t.pos.row, t.pos.col + k))).collect();
         let text = text.trim_end().to_owned();
         let place = match sheet.definitions.iter().position(|d| d.rect.contains(t.pos)) {
-            Some(def) => Place::Inside { def, node: nearest(&sheet.definitions[def].body, t.pos) },
+            Some(def) => {
+                // Comments on the rows right below, in the same column, are
+                // one block with this one, which the last describes.
+                let comment_at = |p: Pos| diagram.texts.iter().any(|u| u.kind == TextKind::Comment && u.pos == p);
+                let mut last = t.pos;
+                while comment_at(Pos::new(last.row + 1, last.col)) {
+                    last.row += 1;
+                }
+                // A block two rows or more above every node is at the top
+                // of the body, where a comment with no node is drawn.
+                let body = &sheet.definitions[def].body;
+                let top = body.nodes.iter().all(|n| n.rect.top >= last.row + 2);
+                // The node right below the block's last row, counting an
+                // inline node's arrowhead, two cells left of its word.
+                let below = body.nodes.iter().position(|n| {
+                    let left = if matches!(n.kind, NodeKind::Inline(_)) { n.rect.left.saturating_sub(2) } else { n.rect.left };
+                    n.rect.top == last.row + 1 && (left..=n.rect.right).contains(&last.col)
+                });
+                Place::Inside { def, node: if top { None } else { below.or_else(|| nearest(body, last)) } }
+            }
             // Beside a definition's box it describes that definition;
             // otherwise the one below it.
             None => Place::Before(

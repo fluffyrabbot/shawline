@@ -18,7 +18,8 @@
 //!   guards, a default arm or none, through-ports and several results,
 //!   nested to the size's depth;
 //! - may fail at run time (`R001`–`R003`, `R005`, `R006`), often at more than
-//!   one node, which is what checks that a layout keeps evaluation order.
+//!   one node, which checks that an error's position maps back to the same
+//!   node. Evaluation order itself is checked by `equiv::same_program`.
 //!
 //! The same seed and size always give the same sheet.
 
@@ -848,7 +849,7 @@ impl Gen {
 /// Gives the sheet made-up geometry: every word, arrowhead, selector, guard
 /// and namer dot its own cell, rows in the order of definitions and of each
 /// scope's nodes, so the row-major order of node words is the nodes' order.
-fn place(sheet: &mut Sheet) {
+pub(crate) fn place(sheet: &mut Sheet) {
     let mut p = Placer { row: 0, wire: 0 };
     for d in &mut sheet.definitions {
         let top = p.row;

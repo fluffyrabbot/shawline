@@ -568,11 +568,22 @@ pub(crate) fn scope(scope: &Scope, param_reach: usize, spacing: Spacing, notes: 
             // constant's room.
             x[l] = 2 + consts;
         }
+        // A free constant by the border reaches from there (below).
+        let by_border = l == 1 && scope.params == 0;
         reach[l] = x[l]
             + layers[l]
                 .iter()
                 .map(|&v| match verts[v].v {
+                    V::Item(a) if by_border && matches!(shapes[a], Shape::Const { .. }) => {
+                        (2 + shapes[a].reach()).saturating_sub(x[l])
+                    }
                     V::Item(a) => shapes[a].reach(),
+                    // A free constant's note is drawn over it, by the border.
+                    V::Note(k)
+                        if by_border && attached[notes[k].0].is_none() && matches!(shapes[notes[k].0], Shape::Const { .. }) =>
+                    {
+                        (2 + notes[k].1 + 1).saturating_sub(x[l])
+                    }
                     V::Note(k) => notes[k].1 + 1,
                     _ => 0,
                 })
@@ -608,11 +619,13 @@ pub(crate) fn scope(scope: &Scope, param_reach: usize, spacing: Spacing, notes: 
             }
         };
         // A constant feeding only a result on its own row moves up to the
-        // border when no wire bends in the last channel to cross its way.
+        // border when no wire bends in the last channel to cross its way,
+        // unless a comment above it would then describe another node.
         let to: Option<&[End]> = scope.nets.iter().find(|net| net.from == End::Out(a, 0)).map(|net| net.to.as_slice());
+        let noted = notes.iter().any(|&(i, _)| i == a);
         let flush = match (sh, attached[a], to) {
             (Shape::Const { .. }, None, Some([End::Result(r)]))
-                if layer[a] + 1 == last && jogs(last) == 0 && tops[vid_result[*r]] == row =>
+                if !noted && layer[a] + 1 == last && jogs(last) == 0 && tops[vid_result[*r]] == row =>
             {
                 Some(*r)
             }
@@ -620,13 +633,19 @@ pub(crate) fn scope(scope: &Scope, param_reach: usize, spacing: Spacing, notes: 
         };
         items.push(Place { row, col, shape: sh.clone(), flush });
     }
+    // Over the node's own column, so a reader finds it right below.
+    let notes = note_vid
+        .iter()
+        .zip(notes)
+        .map(|(v, &(item, _))| v.map(|v| (tops[v], items[attached[item].map_or(item, |(b, _)| b)].col)))
+        .collect();
     Laid {
         width,
         height,
         param_rows: vid_param.iter().map(|&v| tops[v]).collect(),
         result_rows: vid_result.iter().map(|&v| tops[v]).collect(),
         items,
-        notes: note_vid.iter().map(|v| v.map(|v| (tops[v], x[verts[v].layer]))).collect(),
+        notes,
     }
 }
 

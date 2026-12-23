@@ -159,11 +159,15 @@ struct Builder {
     jobs: Vec<Job>,
     next_scope: usize,
     next_net: usize,
+    /// Constants drawn against a border: row, column and width.
+    flush: Vec<(usize, usize, usize)>,
 }
 
-/// One definition's drawing: its box's rows, ready to stack.
+/// One definition's drawing: its box's rows, ready to stack, and its
+/// constants drawn against a border (row, column, width).
 pub(crate) struct Drawn {
     pub rows: Vec<String>,
+    flush: Vec<(usize, usize, usize)>,
 }
 
 pub(crate) fn sheet(defs: &[Def], comments: &[Comment], spacing: Spacing) -> Result<String, Fault> {
@@ -183,19 +187,19 @@ pub(crate) fn sheet(defs: &[Def], comments: &[Comment], spacing: Spacing) -> Res
                 _ => None,
             })
             .collect();
-        drawn.push(loosened(d, &inside, spacing)?.rows);
+        drawn.push(loosened(d, &inside, spacing)?);
     }
     // Definitions near the widest one's width are widened to it, so their
     // right borders line up.
     let width = |rows: &[String]| rows[0].chars().position(|c| c == '╮').unwrap_or(0);
-    let widest = drawn.iter().map(|r| width(r)).max().unwrap_or(0);
-    for rows in &mut drawn {
-        let w = width(rows);
+    let widest = drawn.iter().map(|d| width(&d.rows)).max().unwrap_or(0);
+    for d in &mut drawn {
+        let w = width(&d.rows);
         if w < widest && w * 5 >= widest * 4 {
-            widen(rows, w, widest - w);
+            widen(d, w, widest - w);
         }
     }
-    for (i, rows) in drawn.into_iter().enumerate() {
+    for (i, rows) in drawn.into_iter().map(|d| d.rows).enumerate() {
         for c in comments.iter().filter(|c| c.place == CommentPlace::Before(i)) {
             push_item(&mut out, vec![c.text.clone()]);
         }
@@ -210,16 +214,22 @@ pub(crate) fn sheet(defs: &[Def], comments: &[Comment], spacing: Spacing) -> Res
 }
 
 /// Moves a drawn definition's right border `by` cells right, from column
-/// `at`: its top and bottom and the wires into its results grow.
-fn widen(rows: &mut [String], at: usize, by: usize) {
-    let last = rows.len() - 1;
-    for (r, row) in rows.iter_mut().enumerate() {
+/// `at`: its top and bottom and the wires into its results grow, and a
+/// constant against the border moves with it.
+fn widen(d: &mut Drawn, at: usize, by: usize) {
+    let last = d.rows.len() - 1;
+    for (r, row) in d.rows.iter_mut().enumerate() {
         let mut chars: Vec<char> = row.chars().collect();
         if chars.len() <= at {
             continue;
         }
-        let fill = if r == 0 || r == last || chars[at] == '▶' { '─' } else { ' ' };
-        chars.splice(at..at, std::iter::repeat_n(fill, by));
+        let against = d.flush.iter().find(|&&(fr, c, w)| fr == r && c + w + 2 == at);
+        let (cut, fill) = match against {
+            Some(&(_, c, _)) => (c, ' '),
+            None if r == 0 || r == last || chars[at] == '▶' => (at, '─'),
+            None => (at, ' '),
+        };
+        chars.splice(cut..cut, std::iter::repeat_n(fill, by));
         *row = chars.into_iter().collect();
     }
 }
@@ -227,9 +237,13 @@ fn widen(rows: &mut [String], at: usize, by: usize) {
 /// Draws one definition at `spacing`, loosening only it, twice at most,
 /// while a wire finds no path.
 pub(crate) fn loosened(d: &Def, notes: &[(Option<usize>, &str)], mut spacing: Spacing) -> Result<Drawn, Fault> {
+    // Drawn from its program alone, so a drawing laid out again is the same.
+    let (d, perm) = crate::model::canonical_def(d);
+    let mut notes: Vec<(Option<usize>, &str)> = notes.iter().map(|&(n, t)| (n.map(|i| perm[i]), t)).collect();
+    notes.sort_by_key(|&(n, _)| n);
     let mut tries = 0;
     loop {
-        match definition(d, notes, spacing) {
+        match definition(&d, &notes, spacing) {
             Err(_) if tries < 2 => {
                 tries += 1;
                 spacing = spacing.wider();
@@ -239,22 +253,37 @@ pub(crate) fn loosened(d: &Def, notes: &[(Option<usize>, &str)], mut spacing: Sp
     }
 }
 
+/// `notes` with the `k`th of those beside a node moved to the top of the
+/// body wherever `moved(k)`.
+fn to_top<'a>(notes: &[(Option<usize>, &'a str)], moved: impl Fn(usize) -> bool) -> Vec<(Option<usize>, &'a str)> {
+    let mut k = 0;
+    notes
+        .iter()
+        .map(|&(node, t)| {
+            let node = node.filter(|_| {
+                k += 1;
+                !moved(k - 1)
+            });
+            (node, t)
+        })
+        .collect()
+}
+
 /// Draws one definition. Each note is a comment's text and the node of
 /// the body it describes, if any.
-pub(crate) fn definition(d: &Def, all_notes: &[(Option<usize>, &str)], spacing: Spacing) -> Result<Drawn, Fault> {
+fn definition(d: &Def, all_notes: &[(Option<usize>, &str)], spacing: Spacing) -> Result<Drawn, Fault> {
     let name_w = d.inputs.iter().map(|s| char_width(s)).max().unwrap_or(0);
     let reach = if d.inputs.is_empty() { 1 } else { 2 + name_w + 1 };
     let beside: Vec<(usize, &str)> = all_notes.iter().filter_map(|&(node, t)| node.map(|n| (n, t))).collect();
     let asked: Vec<(usize, usize)> = beside.iter().map(|&(n, t)| (n, char_width(t))).collect();
     let laid = place::scope(&d.body, reach, spacing, &asked);
-    // Comments with no node, or whose node can't take one, go at the top
-    // of the body.
-    let notes: Vec<&str> = all_notes
-        .iter()
-        .filter(|(node, _)| node.is_none())
-        .map(|&(_, t)| t)
-        .chain(beside.iter().zip(&laid.notes).filter(|(_, at)| at.is_none()).map(|(&(_, t), _)| t))
-        .collect();
+    // A comment whose node can't take one goes at the top of the body, as
+    // one with no node does, and the body is placed again without it: read
+    // back, it describes no node.
+    if laid.notes.iter().any(Option::is_none) {
+        return definition(d, &to_top(all_notes, |k| laid.notes[k].is_none()), spacing);
+    }
+    let notes: Vec<&str> = all_notes.iter().filter(|(node, _)| node.is_none()).map(|&(_, t)| t).collect();
     // Comments inside the box take rows at the top of its body.
     let lead = if notes.is_empty() { 0 } else { notes.len() + 1 };
     let note_w = notes.iter().map(|s| char_width(s) + 3).max().unwrap_or(0);
@@ -266,6 +295,7 @@ pub(crate) fn definition(d: &Def, all_notes: &[(Option<usize>, &str)], spacing: 
         jobs: Vec::new(),
         next_scope: 0,
         next_net: 0,
+        flush: Vec::new(),
     };
     let cv = &mut b.canvas;
     // The box.
@@ -314,13 +344,24 @@ pub(crate) fn definition(d: &Def, all_notes: &[(Option<usize>, &str)], spacing: 
         }
     }
     b.wire()?;
+    // A comment runs to the first stroke, so text to the right of a note
+    // on its row would join it. Such a note goes to the top of the body.
+    let clash = |k: usize| {
+        let Some((row, col)) = laid.notes[k] else { return false };
+        let row = &b.canvas.chars[origin.row + row];
+        let next = row.iter().skip(origin.col + col + char_width(beside[k].1)).find(|&&c| c != ' ');
+        next.is_some_and(|&c| !shawline_shape::stroke::is_stroke_char(c))
+    };
+    if (0..beside.len()).any(&clash) {
+        return definition(d, &to_top(all_notes, clash), spacing);
+    }
     let rows = b
         .canvas
         .chars
         .iter()
         .map(|r| r.iter().collect::<String>().trim_end().to_owned())
         .collect();
-    Ok(Drawn { rows })
+    Ok(Drawn { rows, flush: b.flush })
 }
 
 impl Builder {
@@ -356,7 +397,11 @@ impl Builder {
                 (Kind::Const(text, _), Shape::Const { width, .. }) => {
                     // `1 ─▶`: the text, a space, and the result's approach.
                     let p = match place.flush {
-                        Some(r) => Pos::new(results[r].0.row, results[r].0.col - 1 - width),
+                        Some(r) => {
+                            let p = Pos::new(results[r].0.row, results[r].0.col - 1 - width);
+                            self.flush.push((p.row, p.col, *width));
+                            p
+                        }
                         None => p,
                     };
                     self.canvas.text(p, text);

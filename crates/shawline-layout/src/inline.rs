@@ -205,37 +205,41 @@ pub fn inline(doc: &Doc, at: Pos) -> Result<String, Refusal> {
     let (spliced, callers, callees) = splice(&caller_scope, path.item, &defs[callee].body);
     let mut caller = defs[path.def].clone();
     *scope_at(&mut caller, &path.arms) = spliced;
-    if let Some(why) = crate::too_large(std::slice::from_ref(&caller)) {
+    let mut new_defs = defs.clone();
+    new_defs[path.def] = caller.clone();
+    let still_called = new_defs.iter().any(|d| calls(&d.body, &name));
+    let remove = !still_called && name != "𐑥𐑱𐑯" && callee != path.def;
+    let kept_defs: Vec<Def> =
+        new_defs.iter().enumerate().filter(|&(i, _)| !(remove && i == callee)).map(|(_, d)| d.clone()).collect();
+    // Only the caller is drawn afresh, so only it is held to the limits.
+    if let Some(why) = crate::too_large(std::slice::from_ref(&caller), false) {
         return Err(Refusal {
             kind: RefusalKind::TooLarge,
             reason: format!("Inlining this call would make the result too large to lay out: {why}"),
         });
     }
-    let mut new_defs = defs.clone();
-    new_defs[path.def] = caller.clone();
-    let still_called = new_defs.iter().any(|d| calls(&d.body, &name));
-    let remove = !still_called && name != "𐑥𐑱𐑯" && callee != path.def;
 
     // Whole lines are replaced, so no other definition may share them.
     let rows = |d: usize| sheet.definitions[d].rect.top..=sheet.definitions[d].rect.bottom;
     let replaced: Vec<usize> = if remove { vec![path.def, callee] } else { vec![path.def] };
     let shares = |d: usize, e: usize| rows(d).start() <= rows(e).end() && rows(e).start() <= rows(d).end();
-    if (0..sheet.definitions.len()).any(|d| replaced.iter().any(|&r| r != d && shares(d, r))) {
+    if let Some(&r) = replaced.iter().find(|&&r| (0..sheet.definitions.len()).any(|d| d != r && shares(d, r))) {
+        let whose = if r == path.def { "the caller's lines" } else { "the lines of the definition it removes" };
         return Err(Refusal {
             kind: RefusalKind::Unsupported,
-            reason: "Inline redraws the caller's lines, and another definition shares them. Put the definitions one under another first (Tidy does).".to_owned(),
+            reason: format!(
+                "Inline redraws {whose}, and another definition shares them. Put the definitions one under another first (Tidy does)."
+            ),
         });
     }
 
     // The expected program: the sheet with the caller replaced, lowered.
     let mut expected = Sheet { definitions: Vec::new() };
-    let mut kept_defs = Vec::new();
     for (i, d) in sheet.definitions.iter().enumerate() {
         if remove && i == callee {
             continue;
         }
         expected.definitions.push(if i == path.def { fake_def(&caller, 1_000_000) } else { d.clone() });
-        kept_defs.push(new_defs[i].clone());
     }
     let (program, diags) = shawline_ir::lower(&expected);
     let program = match program {

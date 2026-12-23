@@ -4,6 +4,7 @@
 use shawline_doc::Doc;
 use shawline_grid::Pos;
 use shawline_ir::ir::{Arm, Block, Inst, Op, Program, Value};
+use shawline_shape::TextKind;
 use shawline_syntax::ast::{Graph, NodeKind};
 
 /// Every call of a definition on the sheet in `doc`: its definition's index
@@ -138,5 +139,17 @@ pub fn check_inline(doc: &Doc, def: usize, word: Pos) -> Result<(), String> {
         .map_err(|r| format!("refused ({}): {}", r.kind.name(), r.reason))?;
     let out = Doc::new(text.as_str());
     let output = out.program().ok_or("the result has no program")?;
+    if comment_texts(&out) != comment_texts(doc) {
+        return Err(format!("the comments changed: {:?} became {:?}", comment_texts(doc), comment_texts(&out)));
+    }
     shawline_layout::equiv::same_program(&inlined(input, def, word), output)
+}
+
+/// The texts of the comments on the sheet in `doc`, sorted.
+fn comment_texts(doc: &Doc) -> Vec<String> {
+    let Ok((_, diagram, _)) = doc.analysis() else { return Vec::new() };
+    let mut texts: Vec<String> =
+        diagram.texts.iter().filter(|t| t.kind == TextKind::Comment).map(|t| t.content.trim_end().to_owned()).collect();
+    texts.sort();
+    texts
 }

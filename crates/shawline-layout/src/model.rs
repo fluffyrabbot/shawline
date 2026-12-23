@@ -162,6 +162,96 @@ fn scope(g: &Graph, params: usize, results: usize, raw: Raw<'_>) -> Scope {
     Scope { params, results, items, nets, order, before }
 }
 
+/// `d` renumbered so that nothing of where it was drawn is left (its arms
+/// too), and each top-level item's new number. A layout drawn from it is
+/// the same whatever drawing it was read from.
+pub(crate) fn canonical_def(d: &Def) -> (Def, Vec<usize>) {
+    let (body, perm) = canonical(&d.body);
+    (Def { body, ..d.clone() }, perm)
+}
+
+/// `scope` with items in evaluation order, each constant right before its
+/// first consumer (by the input it feeds there), and one net per source in
+/// order of source; and each item's new number.
+fn canonical(scope: &Scope) -> (Scope, Vec<usize>) {
+    let n = scope.items.len();
+    let mut rank = vec![0; n];
+    for (i, &a) in scope.order.iter().enumerate() {
+        rank[a] = i;
+    }
+    // A constant's place: its first consumer's rank and the input fed, or
+    // past every item, by the result it feeds.
+    let mut first: Vec<(usize, usize)> = vec![(usize::MAX, usize::MAX); n];
+    for net in &scope.nets {
+        if let End::Out(c, _) = net.from
+            && scope.items[c].is_const()
+        {
+            for &t in &net.to {
+                let place = match t {
+                    End::In(b, k) => (rank[b], k),
+                    End::Result(r) => (usize::MAX, r),
+                    _ => continue,
+                };
+                first[c] = first[c].min(place);
+            }
+        }
+    }
+    let text = |c: usize| match &scope.items[c].kind {
+        Kind::Const(t, _) => t.as_str(),
+        _ => "",
+    };
+    let mut consts: Vec<usize> = (0..n).filter(|&c| scope.items[c].is_const()).collect();
+    consts.sort_by(|&a, &b| first[a].cmp(&first[b]).then_with(|| text(a).cmp(text(b))));
+    let mut order: Vec<usize> = Vec::with_capacity(n);
+    let mut next = consts.iter().peekable();
+    for &a in scope.order.iter().filter(|&&a| !scope.items[a].is_const()) {
+        while let Some(&&c) = next.peek()
+            && first[c].0 <= rank[a]
+        {
+            order.push(c);
+            next.next();
+        }
+        order.push(a);
+    }
+    order.extend(next);
+    let mut perm = vec![0; n];
+    for (i, &a) in order.iter().enumerate() {
+        perm[a] = i;
+    }
+    let re = |e: End| match e {
+        End::In(b, k) => End::In(perm[b], k),
+        End::Out(a, k) => End::Out(perm[a], k),
+        other => other,
+    };
+    let items: Vec<Item> = order
+        .iter()
+        .map(|&a| {
+            let mut item = scope.items[a].clone();
+            if let Kind::Switch(arms) = &mut item.kind {
+                for arm in arms {
+                    arm.scope = canonical(&arm.scope).0;
+                }
+            }
+            item
+        })
+        .collect();
+    let mut joined: std::collections::BTreeMap<End, Vec<End>> = std::collections::BTreeMap::new();
+    for net in &scope.nets {
+        joined.entry(re(net.from)).or_default().extend(net.to.iter().map(|&t| re(t)));
+    }
+    let nets: Vec<Net> = joined
+        .into_iter()
+        .map(|(from, mut to)| {
+            to.sort();
+            to.dedup();
+            Net { from, to }
+        })
+        .collect();
+    let order: Vec<usize> = (0..n).collect();
+    let before = constraints(&items, &nets, &order);
+    (Scope { params: scope.params, results: scope.results, items, nets, order, before }, perm)
+}
+
 /// Item-to-item successor lists.
 pub(crate) fn successors(n: usize, nets: &[Net]) -> Vec<Vec<usize>> {
     let mut succ = vec![Vec::new(); n];

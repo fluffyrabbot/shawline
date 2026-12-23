@@ -1,6 +1,8 @@
 //! Relays out every valid corpus and example sheet and checks the result:
 //! no errors, canonical, no lints, the same program and the same run as the
-//! sheet drawn by hand, and a fixed point of relayout.
+//! sheet drawn by hand, a fixed point of relayout, and no more readings
+//! hidden; and over the whole corpus, no more area, bends or crossings than
+//! the hand drawings. Then inlines every call (see the oracle).
 //!
 //! Runs programs, so run it under `scripts/capped`. A sheet whose run takes
 //! more than [`RUN_STEPS`] VM steps (`83-runaway` and `84-heap-runaway`, which
@@ -11,6 +13,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
 use shawline_doc::Doc;
+use shawline_layout::score::{Score, score};
 use shawline_layout::{equiv, relayout};
 
 mod oracle;
@@ -54,9 +57,15 @@ fn laid_out(doc: &Doc) -> Result<String, String> {
     }
 }
 
-/// Everything wrong with relaying out the valid sheet in `doc`. Runs are
-/// compared only when `run` is set.
-fn check(doc: &Doc, run: bool) -> Result<(), String> {
+/// Readings the strip under each row can't show.
+fn hidden(doc: &Doc) -> usize {
+    let Ok((grid, diagram, sheet)) = doc.analysis() else { return 0 };
+    shawline_render::glosses(grid, diagram, sheet).words().iter().filter(|g| !g.shown()).count()
+}
+
+/// Everything wrong with relaying out the valid sheet in `doc`, and the
+/// relayout's score. Runs are compared only when `run` is set.
+fn check(doc: &Doc, run: bool) -> Result<Score, String> {
     let input = doc.program().expect("a valid sheet");
     let text = laid_out(doc)?;
     let out = Doc::new(text.as_str());
@@ -86,7 +95,18 @@ fn check(doc: &Doc, run: bool) -> Result<(), String> {
     if again != text {
         return Err("relayout isn't idempotent: relaying out the relayout changes it".to_owned());
     }
-    Ok(())
+    let (before, after) = (hidden(doc), hidden(&out));
+    if after > before {
+        return Err(format!("the relayout hides {after} readings, the hand drawing {before}"));
+    }
+    score(&out).ok_or_else(|| "the relayout has no score".to_owned())
+}
+
+fn add(total: &mut Score, s: &Score) {
+    total.area += s.area;
+    total.wire_cells += s.wire_cells;
+    total.bends += s.bends;
+    total.crossings += s.crossings;
 }
 
 #[test]
@@ -94,6 +114,7 @@ fn every_valid_sheet_relays_out_faithfully() {
     let mut checked = 0;
     let mut long = Vec::new();
     let mut failed = Vec::new();
+    let (mut hand, mut auto) = (Score::default(), Score::default());
     for (name, text) in sheets() {
         let doc = Doc::new(text);
         let Some(module) = doc.module() else { continue };
@@ -102,8 +123,12 @@ fn every_valid_sheet_relays_out_faithfully() {
         if !run {
             long.push(name.clone());
         }
-        if let Err(e) = check(&doc, run) {
-            failed.push(format!("{name}: {e}"));
+        match check(&doc, run) {
+            Ok(s) => {
+                add(&mut auto, &s);
+                add(&mut hand, &score(&doc).expect("a valid sheet has a score"));
+            }
+            Err(e) => failed.push(format!("{name}: {e}")),
         }
     }
     for f in &failed {
@@ -113,8 +138,15 @@ fn every_valid_sheet_relays_out_faithfully() {
     if !long.is_empty() {
         eprintln!("runs not compared (over {RUN_STEPS} steps): {}", long.join(", "));
     }
+    let totals = |s: &Score| format!("area {}, {} wire cells, {} bends, {} crossings", s.area, s.wire_cells, s.bends, s.crossings);
+    eprintln!("by hand: {}\nautomatic: {}", totals(&hand), totals(&auto));
     assert!(checked > 0, "found no valid sheets");
     assert!(failed.is_empty(), "{} of {checked} sheets failed", failed.len());
+    // Over the corpus, automatic layout draws no worse than the hands did.
+    assert!(
+        auto.area <= hand.area && auto.bends <= hand.bends && auto.crossings <= hand.crossings,
+        "automatic layout draws worse than by hand"
+    );
 }
 
 /// Inlines every call of a definition on every valid sheet, each on the
