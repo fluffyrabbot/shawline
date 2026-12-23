@@ -80,6 +80,16 @@ impl Canvas {
         }
     }
 
+    /// The budget for one wire's search: enough to visit every state of
+    /// the canvas, a cell entered from each of four sides, straight on or
+    /// not, so that a wire across a large definition isn't given up on
+    /// while a route exists. At least `BUDGET`, and at most four times it,
+    /// which bounds a search's time and memory.
+    fn budget(&self) -> usize {
+        let cells = self.occ.len() * self.occ.first().map_or(0, Vec::len);
+        (8 * cells + 1).clamp(BUDGET, 4 * BUDGET)
+    }
+
     fn put(&mut self, p: Pos, c: char) {
         self.chars[p.row][p.col] = c;
         self.occ[p.row][p.col] = Occ::Block;
@@ -648,7 +658,7 @@ impl Builder {
             let to_source = !have_trunk;
             let ground =
                 Ground { canvas: &self.canvas, net: j.net, scope: j.scope, trunk: to_source.then_some(j.source) };
-            let found = search(&ground, Start { pos: start, heading: Some(heading), straight: true }, &mut { BUDGET })
+            let found = search(&ground, Start { pos: start, heading: Some(heading), straight: true }, &mut self.canvas.budget())
                 .inspect_err(|m| {
                     let near: Vec<String> = [j.source, start]
                         .iter()
@@ -677,7 +687,7 @@ impl Builder {
         }
         for &m in &j.merges {
             let ground = Ground { canvas: &self.canvas, net: j.net, scope: j.scope, trunk: None };
-            let found = search(&ground, Start { pos: m, heading: Some(Dir::E), straight: true }, &mut { BUDGET })?;
+            let found = search(&ground, Start { pos: m, heading: Some(Dir::E), straight: true }, &mut self.canvas.budget())?;
             self.add_dirs(m, j.net, W);
             self.lay(&found.path, j.net);
         }
@@ -704,7 +714,7 @@ impl Builder {
     }
 }
 
-/// The budget for one wire's search.
+/// The least budget for one wire's search (`Canvas::budget`).
 const BUDGET: usize = 400_000;
 
 /// The extra cost of a tee right beside another.
