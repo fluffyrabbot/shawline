@@ -20,7 +20,7 @@ use shawline_shape::{Diagram, EndKind, PortKind};
 use crate::canon::{Sheets, tidy};
 use crate::check::{DIAGNOSTICS, Shift, same};
 use shawline_route::{BEND, BUDGET, CLEARANCE, Cell, Found, Miss, Start, TEE, Terrain, toward};
-use crate::sheet::{across, borders, glyph, is_corner, keep_clear, perimeter, text_cells};
+use crate::sheet::{across, borders, glyph, is_corner, keep_clear, perimeter};
 use crate::{Blockage, Refusal, RefusalKind, refusal_kind};
 
 /// Using a cell of another pending wire's chain: it may want it back.
@@ -143,13 +143,12 @@ fn moved_boxes(diagram: &Diagram, index: usize) -> HashSet<usize> {
 /// Texts outside the box that travel with it: names after its outward
 /// arrowheads (a definition's outputs), with the spaces before them.
 fn trailing_texts(grid: &Grid, diagram: &Diagram, index: usize) -> Vec<(usize, Vec<Pos>)> {
-    let texts = text_cells(diagram);
     let b = &diagram.boxes[index];
     b.ports
         .iter()
         .filter(|p| p.kind == PortKind::Arrow && p.dir == p.side && p.side.is_horizontal())
         .filter_map(|p| {
-            let (mut gap, text) = across(grid, &texts, p.pos, p.dir);
+            let (mut gap, text) = across(grid, diagram, p.pos, p.dir);
             let i = text?;
             let t = &diagram.texts[i];
             gap.extend((t.pos.col..t.pos.col + t.width).map(|c| Pos::new(t.pos.row, c)));
@@ -362,7 +361,6 @@ impl<'a> Mover<'a> {
         let ports: HashMap<Pos, (Dir, PortKind)> =
             b.ports.iter().map(|p| (p.pos, (p.side, p.kind))).collect();
         let border = borders(diagram);
-        let texts = text_cells(diagram);
         let mut ends = Vec::new();
         for (w, wire) in diagram.wires.iter().enumerate() {
             for e in &wire.ends {
@@ -371,7 +369,7 @@ impl<'a> Mover<'a> {
                 if rect.contains(e.pos) {
                     continue;
                 }
-                let chain = walk(grid, diagram, &border, &texts, e.pos, e.facing);
+                let chain = walk(grid, diagram, &border, e.pos, e.facing);
                 let new_port = shifted(port).expect("on the moved box");
                 let Some(target) = new_port.step(side) else {
                     let why = "the wire at this port would run off the sheet; move the box the other way";
@@ -439,7 +437,7 @@ impl<'a> Mover<'a> {
             let q = shifted(p).expect("inside the moved rectangle");
             let there = work.ch(q);
             if there != ' ' {
-                let what = if texts.contains_key(&q) {
+                let what = if diagram.text_at(q).is_some() {
                     "text"
                 } else if border.contains(&q) {
                     "another box"
@@ -549,7 +547,6 @@ impl<'a> Mover<'a> {
         let region = Rect { top, left: r.left + 1, bottom, right: r.right - 1 };
 
         let border = borders(diagram);
-        let texts = text_cells(diagram);
         let mut ends = Vec::new();
         for (w, wire) in diagram.wires.iter().enumerate() {
             for e in &wire.ends {
@@ -559,7 +556,7 @@ impl<'a> Mover<'a> {
                 if rect.contains(e.pos) {
                     continue;
                 }
-                let chain = walk(grid, diagram, &border, &texts, e.pos, e.facing);
+                let chain = walk(grid, diagram, &border, e.pos, e.facing);
                 let Some(target) = new_port.step(p.side) else {
                     let why = "the wire at this port would run off the sheet";
                     return Err(Refusal::new(port, RefusalKind::Blocked(Blockage::Edge), why));
@@ -776,7 +773,6 @@ fn walk(
     grid: &Grid,
     diagram: &Diagram,
     border: &HashSet<Pos>,
-    texts: &HashMap<Pos, usize>,
     start: Pos,
     facing: Dir,
 ) -> Chain {
@@ -824,11 +820,11 @@ fn walk(
                 strokes.get(p).is_some_and(|s| matches!(s.kind, Kind::Line | Kind::Corner { .. }));
             if d.is_horizontal()
                 && plain
-                && let (gap, Some(t)) = across(grid, texts, p, d)
+                && let (gap, Some(t)) = across(grid, diagram, p, d)
             {
                 let t = &diagram.texts[t];
                 let behind = Pos::new(t.pos.row, t.pos.col);
-                let (room, what) = across(grid, texts, behind, Dir::W);
+                let (room, what) = across(grid, diagram, behind, Dir::W);
                 let held = what.is_none()
                     && room.last().copied().unwrap_or(behind).step(Dir::W).is_some_and(|q| {
                         matches!(strokes.get(q).map(|s| s.kind), Some(Kind::Arrow(_)))

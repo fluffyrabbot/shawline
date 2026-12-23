@@ -133,7 +133,7 @@ fn sides(model: &Model, w: usize, cut: &HashSet<Pos>, start: Pos) -> HashSet<Pos
 /// The structure term of wire end `e`, as [`Structure::of`] records it.
 fn end_term(model: &Model, e: &shawline_shape::WireEnd) -> Term {
     use shawline_shape::EndKind;
-    let text = |dir: Dir| across(model.grid, &model.texts, e.pos, dir).1;
+    let text = |dir: Dir| across(model.grid, model.diagram, e.pos, dir).1;
     let across_text = |dir: Dir| -> Across {
         if !dir.is_horizontal() {
             return Across::Nothing;
@@ -141,7 +141,7 @@ fn end_term(model: &Model, e: &shawline_shape::WireEnd) -> Term {
         match text(dir) {
             Some(t) => Across::Text(t),
             None => {
-                let (gap, _) = across(model.grid, &model.texts, e.pos, dir);
+                let (gap, _) = across(model.grid, model.diagram, e.pos, dir);
                 let beyond = gap.last().copied().unwrap_or(e.pos).step(dir);
                 match beyond.filter(|q| q.col < model.grid.row(q.row).len()) {
                     Some(q) if model.diagram.strokes.get(q).is_some() => Across::Stroke,
@@ -167,10 +167,10 @@ pub(crate) fn splice(sheets: &Sheets, t: usize, at: Pos) -> Result<Doc, Refusal>
     let (grid, diagram) = sheets.canon();
     let model = Model::new(grid, diagram);
     let text = &diagram.texts[t];
-    let (before, _) = across(grid, &model.texts, text.pos, Dir::W);
+    let (before, _) = across(grid, model.diagram, text.pos, Dir::W);
     let arrow = before.last().copied().unwrap_or(text.pos).step(Dir::W).expect("an inline node has its arrowhead");
     let last = Pos::new(text.pos.row, text.pos.col + text.width - 1);
-    let (after, _) = across(grid, &model.texts, last, Dir::E);
+    let (after, _) = across(grid, model.diagram, last, Dir::E);
     let end = after.last().copied().unwrap_or(last);
     let into = model.wire_of(crate::model::Term::Arrow(arrow));
     let out = model.wire_of(crate::model::Term::Text(text.pos, Dir::W));

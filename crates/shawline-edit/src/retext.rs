@@ -281,7 +281,7 @@ fn name_port(sheets: &Sheets, at: Pos, content: &str) -> Option<Result<Edited, R
     let (grid, diagram) = sheets.canon();
     let model = Model::new(grid, diagram);
     let port = diagram.boxes[b].ports[k];
-    let named = across(grid, &model.texts, port.pos, Dir::E).1.is_some();
+    let named = across(grid, diagram, port.pos, Dir::E).1.is_some();
     if model.kind(b) != BoxKind::Definition || port.kind != PortKind::Arrow || !port.side.is_horizontal() || named {
         return None;
     }

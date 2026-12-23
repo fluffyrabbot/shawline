@@ -21,7 +21,7 @@ use shawline_shape::structure::{Routing, Structure};
 
 use crate::canon::Sheets;
 use crate::mapped::{self, Read};
-use crate::sheet::{perimeter, text_cells};
+use crate::sheet::perimeter;
 use crate::{Axis, Blockage, Edited, Insertion, Refusal, RefusalKind};
 
 /// The most rows or columns one edit inserts or deletes.
@@ -187,7 +187,6 @@ pub(crate) fn render(rows: &[Vec<char>]) -> String {
 struct Sheet<'a> {
     grid: &'a Grid,
     diagram: &'a Diagram,
-    texts: HashMap<Pos, usize>,
     /// Each border cell's boxes.
     borders: HashMap<Pos, Vec<usize>>,
 }
@@ -200,7 +199,7 @@ impl<'a> Sheet<'a> {
                 borders.entry(p).or_default().push(i);
             }
         }
-        Self { grid, diagram, texts: text_cells(diagram), borders }
+        Self { grid, diagram, borders }
     }
 
     /// Whether `a` and `b` are neighbours along one side of a box. Its
@@ -274,7 +273,7 @@ impl<'a> Sheet<'a> {
             let want = self.filler(up(c), Dir::S, Some(Pos::new(at + count, c)));
             for row in at..at + count {
                 let p = Pos::new(row, c);
-                if self.grid.get(p) != want || self.texts.contains_key(&p) {
+                if self.grid.get(p) != want || self.diagram.text_at(p).is_some() {
                     let why = if self.grid.get(p) == ' ' { "a blank cell holds two strokes apart" } else { "it isn't blank" };
                     return Err(format!(
                         "row {} can't be deleted: {why} at column {}; only blank rows and straight strokes go",

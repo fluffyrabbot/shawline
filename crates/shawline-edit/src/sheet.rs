@@ -2,7 +2,7 @@
 //! box borders, where text sits, which blank cells a new wire must keep
 //! clear of, and the canonical glyph for a set of connections.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use shawline_grid::{Dir, Grid, Pos, Rect};
 use shawline_shape::stroke::{E, N, S, W};
@@ -31,32 +31,16 @@ pub(crate) fn borders(diagram: &Diagram) -> HashSet<Pos> {
     cells
 }
 
-/// The index of the text covering each cell.
-pub(crate) fn text_cells(diagram: &Diagram) -> HashMap<Pos, usize> {
-    let mut at = HashMap::new();
-    for (i, t) in diagram.texts.iter().enumerate() {
-        for col in t.pos.col..t.pos.col + t.width {
-            at.insert(Pos::new(t.pos.row, col), i);
-        }
-    }
-    at
-}
-
 /// The blank cells between `from` and the first non-blank cell in
 /// horizontal direction `dir`, and that cell's text index if it is text
 /// (SPEC §6: text meets wires across spaces on one row).
-pub(crate) fn across(
-    grid: &Grid,
-    texts: &HashMap<Pos, usize>,
-    from: Pos,
-    dir: Dir,
-) -> (Vec<Pos>, Option<usize>) {
+pub(crate) fn across(grid: &Grid, diagram: &Diagram, from: Pos, dir: Dir) -> (Vec<Pos>, Option<usize>) {
     let mut gap = Vec::new();
     let len = grid.row(from.row).len();
     let mut p = from;
     while let Some(q) = p.step(dir).filter(|q| q.col < len) {
         if grid.get(q) != ' ' {
-            return (gap, texts.get(&q).copied());
+            return (gap, diagram.text_at(q));
         }
         gap.push(q);
         p = q;
@@ -78,12 +62,11 @@ pub(crate) fn keep_clear(
     diagram: &Diagram,
     skip: impl Fn(Pos, Dir) -> bool,
 ) -> Vec<(Pos, Pos)> {
-    let texts = text_cells(diagram);
     let blank = |p: Pos| grid.get(p) == ' ';
     let mut out = Vec::new();
     let reach = |anchor: Pos, dir: Dir, out: &mut Vec<(Pos, Pos)>| {
         if dir.is_horizontal() {
-            let (gap, text) = across(grid, &texts, anchor, dir);
+            let (gap, text) = across(grid, diagram, anchor, dir);
             if text.is_some() {
                 out.extend(gap.into_iter().map(|p| (anchor, p)));
             }

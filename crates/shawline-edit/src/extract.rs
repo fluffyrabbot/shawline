@@ -192,7 +192,7 @@ impl Pick {
             } else if model.inline_word(t) {
                 let owner = text.owner.ok_or_else(none)?;
                 scopes.push((owner, model.arm(owner, text.pos.row)));
-                let (gap, _) = across(model.grid, &model.texts, text.pos, Dir::W);
+                let (gap, _) = across(model.grid, model.diagram, text.pos, Dir::W);
                 let arrow = gap.last().copied().unwrap_or(text.pos).step(Dir::W).ok_or_else(none)?;
                 if !pick.inline.iter().any(|&(u, _)| u == t) {
                     pick.inline.push((t, arrow));

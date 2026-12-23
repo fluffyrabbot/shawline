@@ -207,7 +207,7 @@ fn unused_input(doc: &Doc, at: Pos) -> Option<Unused> {
     if model.kind(b) != BoxKind::Definition || port.side != Dir::W || port.kind != PortKind::Arrow {
         return None;
     }
-    let named = crate::sheet::across(grid, &model.texts, port.pos, Dir::E).1;
+    let named = crate::sheet::across(grid, model.diagram, port.pos, Dir::E).1;
     if named.is_some_and(|t| model.wire_of(Term::Text(diagram.texts[t].pos, Dir::W)).is_some()) {
         return None;
     }
@@ -278,13 +278,13 @@ fn remove_port_alone(doc: &Doc, at: Pos) -> Result<Edited, Refusal> {
     let mut name: Option<usize> = None;
     match (kind, port.side) {
         (BoxKind::Definition, Dir::W) => {
-            name = crate::sheet::across(grid, &model.texts, port.pos, Dir::E).1;
+            name = crate::sheet::across(grid, model.diagram, port.pos, Dir::E).1;
             if let Some(t) = name {
                 cuts.push(Cut::Wire(Term::Text(diagram.texts[t].pos, Dir::W)));
             }
         }
         (BoxKind::Definition, _) => {
-            name = crate::sheet::across(grid, &model.texts, port.pos, Dir::E).1;
+            name = crate::sheet::across(grid, model.diagram, port.pos, Dir::E).1;
             cuts.push(branch_into(&port));
         }
         (_, Dir::N) => cuts.extend(outer_cuts(&model, b, &port)),
@@ -428,7 +428,7 @@ pub(crate) fn remove_box(doc: &Doc, corner: Pos) -> Result<Edited, Refusal> {
     // A definition's output names go with it, and its rows close up.
     for p in &shape.ports {
         if p.side == Dir::E
-            && let Some(t) = crate::sheet::across(grid, &model.texts, p.pos, Dir::E).1
+            && let Some(t) = crate::sheet::across(grid, model.diagram, p.pos, Dir::E).1
         {
             for c in diagram.texts[t].cells() {
                 put(&mut lines, c, ' ');

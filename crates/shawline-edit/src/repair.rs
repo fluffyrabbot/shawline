@@ -221,7 +221,7 @@ fn candidates(doc: &Doc, model: &Model, d: &Diagnostic) -> Vec<Candidate> {
 
 /// The name after a definition input's arrowhead at `port`.
 fn input_name(model: &Model, port: Pos) -> Option<String> {
-    let t = across(model.grid, &model.texts, port, Dir::E).1?;
+    let t = across(model.grid, model.diagram, port, Dir::E).1?;
     Some(model.diagram.texts[t].content.clone())
 }
 

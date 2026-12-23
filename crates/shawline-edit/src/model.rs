@@ -15,7 +15,7 @@ use shawline_shape::{Diagram, EndKind, Port, PortKind, TextKind};
 use shawline_vm::builtin::EMPTY_LIST_NAME;
 
 use crate::{BoxKind, Blockage, Refusal, RefusalKind};
-use crate::sheet::{across, borders, text_cells};
+use crate::sheet::{across, borders};
 
 /// Where a wire may run: a box's interior (a definition) or one arm of a
 /// switch, as (box index, arm index).
@@ -104,7 +104,6 @@ pub(crate) type WiredSource = (Pos, Source, bool);
 pub(crate) struct Model<'a> {
     pub grid: &'a Grid,
     pub diagram: &'a Diagram,
-    pub texts: HashMap<Pos, usize>,
     pub borders: HashSet<Pos>,
     ports: HashMap<Pos, (usize, Port)>,
     /// Every wire's terms, in wire order.
@@ -113,7 +112,6 @@ pub(crate) struct Model<'a> {
 
 impl<'a> Model<'a> {
     pub(crate) fn new(grid: &'a Grid, diagram: &'a Diagram) -> Self {
-        let texts = text_cells(diagram);
         let ports = diagram
             .boxes
             .iter()
@@ -121,7 +119,7 @@ impl<'a> Model<'a> {
             .flat_map(|(i, b)| b.ports.iter().map(move |p| (p.pos, (i, *p))))
             .collect();
         let mut model =
-            Model { grid, diagram, texts, borders: borders(diagram), ports, terms: Vec::new() };
+            Model { grid, diagram, borders: borders(diagram), ports, terms: Vec::new() };
         model.terms = diagram
             .wires
             .iter()
@@ -139,7 +137,7 @@ impl<'a> Model<'a> {
             EndKind::Port(p) => Term::Port(p, e.facing),
             EndKind::Arrow => Term::Arrow(e.pos),
             EndKind::Open if e.facing.is_horizontal() => {
-                match across(self.grid, &self.texts, e.pos, e.facing).1 {
+                match across(self.grid, self.diagram, e.pos, e.facing).1 {
                     Some(t) => Term::Text(self.diagram.texts[t].pos, e.facing),
                     None => Term::Loose(e.pos, e.facing, false),
                 }
@@ -186,7 +184,7 @@ impl<'a> Model<'a> {
     }
 
     pub(crate) fn text_at(&self, p: Pos) -> Option<usize> {
-        self.texts.get(&p).copied()
+        self.diagram.text_at(p)
     }
 
     fn content(&self, t: usize) -> &str {
@@ -197,7 +195,7 @@ impl<'a> Model<'a> {
     /// inline node's word, or the literal after one (SPEC §6).
     pub(crate) fn after_free_arrow(&self, t: usize) -> bool {
         let start = self.diagram.texts[t].pos;
-        let (gap, text) = across(self.grid, &self.texts, start, Dir::W);
+        let (gap, text) = across(self.grid, self.diagram, start, Dir::W);
         if text.is_some() {
             return false;
         }
@@ -225,7 +223,7 @@ impl<'a> Model<'a> {
     /// The definition input whose name text `t` is, if any.
     pub(crate) fn input_named(&self, t: usize) -> Option<(usize, Port)> {
         let start = self.diagram.texts[t].pos;
-        let (gap, text) = across(self.grid, &self.texts, start, Dir::W);
+        let (gap, text) = across(self.grid, self.diagram, start, Dir::W);
         if text.is_some() {
             return None;
         }
@@ -237,7 +235,7 @@ impl<'a> Model<'a> {
 
     /// The name text after a definition input's arrowhead.
     fn input_name(&self, port: Pos) -> Option<usize> {
-        across(self.grid, &self.texts, port, Dir::E).1
+        across(self.grid, self.diagram, port, Dir::E).1
     }
 
     fn text_source(&self, t: usize, scope: Scope) -> Result<Source, Refusal> {
@@ -409,7 +407,7 @@ impl<'a> Model<'a> {
         if self.borders.contains(&p) || self.diagram.strokes.get(p)?.kind != Kind::Arrow(Dir::E) {
             return None;
         }
-        let t = across(self.grid, &self.texts, p, Dir::E).1?;
+        let t = across(self.grid, self.diagram, p, Dir::E).1?;
         self.inline_word(t).then_some(t)
     }
 
