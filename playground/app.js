@@ -133,11 +133,14 @@ function replaceAll(text) {
   const trailing = insert && to > from && to === old.length && old.endsWith("\n");
   editor.focus({ preventScroll: true });
   editor.setSelectionRange(from, trailing ? to - 1 : to);
+  replacing = true;
   if (insert || from !== to) insertText(insert);
   if (trailing) {
     editor.setSelectionRange(editor.value.length - 1, editor.value.length);
     insertText("");
   }
+  replacing = false;
+  if (editor.value !== old) changed();
 }
 
 // Transliteration (SPEC §13). Keys go through the wasm Transliterator, which
@@ -275,7 +278,14 @@ const docs = new Docs((text) => new Doc(text));
 /** The editor's revision, read once and shared by everything that asks. */
 const doc = () => docs.get(editor.value);
 
+/**
+ * Set while `replaceAll` writes. A browser can send an `input` event for
+ * each line of it, and they are one change.
+ */
+let replacing = false;
+
 function changed() {
+  if (replacing) return;
   rev++;
   const lines = editor.value.split("\n");
   // Not Math.max(...): a paste of some 100,000 lines overflows its arguments.
