@@ -8,6 +8,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
 
 use shawline_grid::{Dir, Pos};
 
@@ -105,9 +106,42 @@ struct Node {
     parent: Option<usize>,
     /// What the route to here cost.
     cost: u32,
+    /// The route ends here.
+    goal: bool,
 }
 
 type Key = (Pos, Option<Dir>, bool);
+
+/// Hashes a [`Key`] by a multiply for each word in it, as rustc's FxHash
+/// does. std's hash resists keys chosen to collide, which costs more than
+/// the lookups here do. This one's order never varies, so it would hide code
+/// that depends on a map's order: look its map up, never iterate it.
+#[derive(Default)]
+struct KeyHasher(u64);
+
+impl Hasher for KeyHasher {
+    fn write_u64(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0xf135_7aea_2e62_a9c5);
+    }
+
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+
+    fn write_u8(&mut self, n: u8) {
+        self.write_u64(n.into());
+    }
+
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("a key is hashed word by word");
+    }
+
+    fn finish(&self) -> u64 {
+        // The product's best bits are its high ones, and the table indexes
+        // by the low ones.
+        self.0.rotate_left(26)
+    }
+}
 
 /// The cheapest route from `start` to a goal of `terrain`. Each state
 /// expanded takes one from `budget`, which an edit shares between all its
@@ -208,10 +242,14 @@ fn explore(
     bound: u32,
 ) -> Result<Found, Miss> {
     // A\* breaks ties toward the goal, so it doesn't spread across ground
-    // where many routes cost the same.
-    let rank = |cost: u32, p: Pos| match order {
-        Order::Cost => (cost, 0),
-        Order::Estimate => (cost.saturating_add(h(p)), h(p)),
+    // where many routes cost the same. Both parts in one word, the first
+    // above the second.
+    let rank = |cost: u32, p: Pos| -> u64 {
+        let (first, second) = match order {
+            Order::Cost => (cost, 0),
+            Order::Estimate => (cost.saturating_add(h(p)), h(p)),
+        };
+        (u64::from(first) << 32) | u64::from(second)
     };
     let mut nodes = vec![Node {
         pos: start.pos,
@@ -219,17 +257,18 @@ fn explore(
         straight: start.straight,
         parent: None,
         cost: 0,
+        goal: false,
     }];
-    let mut best: HashMap<Key, u32> = HashMap::new();
+    let mut best: HashMap<Key, u32, BuildHasherDefault<KeyHasher>> = HashMap::default();
     best.insert((start.pos, start.heading, start.straight), 0);
-    // (rank, sequence, node, is a goal)
+    // (rank, node): nodes are numbered in the order they are queued, so
+    // ties go to the one queued first.
     let mut heap = BinaryHeap::new();
-    heap.push(Reverse((rank(0, start.pos), 0usize, 0usize, false)));
-    let mut seq = 0;
+    heap.push(Reverse((rank(0, start.pos), 0usize)));
 
-    while let Some(Reverse((_, _, id, done))) = heap.pop() {
+    while let Some(Reverse((_, id))) = heap.pop() {
         let cost = nodes[id].cost;
-        if done {
+        if nodes[id].goal {
             let mut path = Vec::new();
             let mut at = Some(id);
             while let Some(i) = at {
@@ -263,9 +302,8 @@ fn explore(
                 if total > bound {
                     continue;
                 }
-                seq += 1;
-                nodes.push(Node { pos: q, heading: Some(d), straight: false, parent: Some(id), cost: total });
-                heap.push(Reverse((rank(total, q), seq, nodes.len() - 1, true)));
+                heap.push(Reverse((rank(total, q), nodes.len())));
+                nodes.push(Node { pos: q, heading: Some(d), straight: false, parent: Some(id), cost: total, goal: true });
                 continue;
             }
             let (step, through) = match terrain.cell(q) {
@@ -284,9 +322,8 @@ fn explore(
                 continue;
             }
             best.insert(key, next);
-            seq += 1;
-            nodes.push(Node { pos: q, heading: Some(d), straight: through, parent: Some(id), cost: next });
-            heap.push(Reverse((rank(next, q), seq, nodes.len() - 1, false)));
+            heap.push(Reverse((rank(next, q), nodes.len())));
+            nodes.push(Node { pos: q, heading: Some(d), straight: through, parent: Some(id), cost: next, goal: false });
         }
     }
     Err(Miss::NoPath)
