@@ -1,0 +1,567 @@
+//! Drawing: boxes and texts painted where placement put them, then every
+//! wire routed with the shared router (`shawline-route`) and painted in
+//! canonical glyphs.
+
+use shawline_grid::{Dir, Pos};
+use shawline_route::{CELL, CLEARANCE, Cell, Start, TEE, Terrain, search};
+
+use crate::model::{Def, End, Kind, Scope};
+use crate::place::{self, Laid, Shape, Spacing, SwitchShape, char_width};
+use crate::{Comment, Place as CommentPlace};
+
+const N: u8 = 1;
+const E: u8 = 2;
+const S: u8 = 4;
+const W: u8 = 8;
+
+fn bit(d: Dir) -> u8 {
+    match d {
+        Dir::N => N,
+        Dir::E => E,
+        Dir::S => S,
+        Dir::W => W,
+    }
+}
+
+fn glyph(dirs: u8) -> char {
+    match dirs {
+        x if x == E | W => '─',
+        x if x == N | S => '│',
+        x if x == S | E => '┌',
+        x if x == S | W => '┐',
+        x if x == N | E => '└',
+        x if x == N | W => '┘',
+        x if x == N | S | E => '├',
+        x if x == N | S | W => '┤',
+        x if x == E | W | S => '┬',
+        x if x == E | W | N => '┴',
+        _ => '┼',
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Occ {
+    Free,
+    Block,
+    Wire { net: usize, dirs: u8, forced: bool },
+    Cross,
+}
+
+/// Why a drawing failed.
+#[derive(Debug)]
+pub(crate) enum Fault {
+    /// A wire found no path.
+    NoPath,
+}
+
+struct Canvas {
+    chars: Vec<Vec<char>>,
+    occ: Vec<Vec<Occ>>,
+    scope: Vec<Vec<usize>>,
+}
+
+impl Canvas {
+    fn new(rows: usize, cols: usize) -> Self {
+        Canvas {
+            chars: vec![vec![' '; cols]; rows],
+            occ: vec![vec![Occ::Free; cols]; rows],
+            scope: vec![vec![usize::MAX; cols]; rows],
+        }
+    }
+
+    fn put(&mut self, p: Pos, c: char) {
+        self.chars[p.row][p.col] = c;
+        self.occ[p.row][p.col] = Occ::Block;
+    }
+
+    fn text(&mut self, p: Pos, s: &str) {
+        for (i, c) in s.chars().enumerate() {
+            self.put(Pos::new(p.row, p.col + i), c);
+        }
+        // The spaces either side of a text keep wires from meeting it.
+        if p.col > 0 {
+            self.block(Pos::new(p.row, p.col - 1));
+        }
+        self.block(Pos::new(p.row, p.col + char_width(s)));
+    }
+
+    fn block(&mut self, p: Pos) {
+        if p.row < self.occ.len() && p.col < self.occ[0].len() && self.occ[p.row][p.col] == Occ::Free {
+            self.occ[p.row][p.col] = Occ::Block;
+        }
+    }
+
+    fn fill_scope(&mut self, top: usize, left: usize, bottom: usize, right: usize, id: usize) {
+        for r in top..=bottom {
+            for c in left..=right {
+                self.scope[r][c] = id;
+            }
+        }
+    }
+
+    fn rows(&self) -> usize {
+        self.chars.len()
+    }
+
+    fn cols(&self) -> usize {
+        self.chars[0].len()
+    }
+}
+
+/// A wire to route: where it starts, where it ends, in which scope.
+struct Job {
+    net: usize,
+    scope: usize,
+    /// The first cell of the wire, beside its source; it runs east.
+    source: Pos,
+    /// Further sources whose wires merge into it (a switch's arms).
+    merges: Vec<Pos>,
+    /// Each arrowhead's approach: the cell before it and the direction from
+    /// that cell to the arrowhead.
+    sinks: Vec<(Pos, Dir)>,
+}
+
+/// Everything placed, before wiring.
+struct Builder {
+    canvas: Canvas,
+    jobs: Vec<Job>,
+    next_scope: usize,
+    next_net: usize,
+}
+
+/// One definition's drawing: its box's rows, ready to stack.
+pub(crate) struct Drawn {
+    pub rows: Vec<String>,
+}
+
+pub(crate) fn sheet(defs: &[Def], comments: &[Comment], spacing: Spacing) -> Result<String, Fault> {
+    let mut out: Vec<String> = Vec::new();
+    let push_item = |out: &mut Vec<String>, rows: Vec<String>| {
+        if !out.is_empty() {
+            out.push(String::new());
+        }
+        out.extend(rows);
+    };
+    for (i, d) in defs.iter().enumerate() {
+        for c in comments.iter().filter(|c| c.place == CommentPlace::Before(i)) {
+            push_item(&mut out, vec![c.text.clone()]);
+        }
+        let inside: Vec<&str> = comments
+            .iter()
+            .filter(|c| matches!(c.place, CommentPlace::Inside { def, .. } if def == i))
+            .map(|c| c.text.as_str())
+            .collect();
+        let drawn = definition(d, &inside, spacing)?;
+        push_item(&mut out, drawn.rows);
+    }
+    for c in comments.iter().filter(|c| c.place == CommentPlace::Before(defs.len())) {
+        push_item(&mut out, vec![c.text.clone()]);
+    }
+    let mut text = out.join("\n");
+    text.push('\n');
+    Ok(text)
+}
+
+pub(crate) fn definition(d: &Def, notes: &[&str], spacing: Spacing) -> Result<Drawn, Fault> {
+    let name_w = d.inputs.iter().map(|s| char_width(s)).max().unwrap_or(0);
+    let reach = if d.inputs.is_empty() { 1 } else { 2 + name_w + 1 };
+    let laid = place::scope(&d.body, reach, spacing);
+    // Comments inside the box take rows at the top of its body.
+    let lead = if notes.is_empty() { 0 } else { notes.len() + 1 };
+    let note_w = notes.iter().map(|s| char_width(s) + 3).max().unwrap_or(0);
+    let width = laid.width.max(char_width(&d.name) + 7).max(note_w);
+    let height = laid.height + lead + 4;
+    let out_w = d.outputs.iter().map(|s| char_width(s) + 2).max().unwrap_or(0);
+    let mut b = Builder {
+        canvas: Canvas::new(height, width + 1 + out_w),
+        jobs: Vec::new(),
+        next_scope: 0,
+        next_net: 0,
+    };
+    let cv = &mut b.canvas;
+    // The box.
+    cv.put(Pos::new(0, 0), '╭');
+    cv.put(Pos::new(0, width), '╮');
+    cv.put(Pos::new(height - 1, 0), '╰');
+    cv.put(Pos::new(height - 1, width), '╯');
+    for c in 1..width {
+        cv.put(Pos::new(0, c), '─');
+        cv.put(Pos::new(height - 1, c), '─');
+    }
+    for r in 1..height - 1 {
+        cv.put(Pos::new(r, 0), '│');
+        cv.put(Pos::new(r, width), '│');
+    }
+    let title = format!(" ·{} ", d.name);
+    for (i, ch) in title.chars().enumerate() {
+        cv.put(Pos::new(0, 2 + i), ch);
+    }
+    for (i, note) in notes.iter().enumerate() {
+        cv.text(Pos::new(2 + i, 2), note);
+    }
+    let origin = Pos::new(2 + lead, 0);
+    let scope_id = b.next_scope;
+    b.next_scope += 1;
+    b.canvas.fill_scope(1, 1, height - 2, width - 1, scope_id);
+    // Ports.
+    let mut param_sources = Vec::new();
+    for (i, name) in d.inputs.iter().enumerate() {
+        let r = origin.row + laid.param_rows[i];
+        b.canvas.put(Pos::new(r, 0), '▶');
+        b.canvas.text(Pos::new(r, 2), name);
+        param_sources.push(Pos::new(r, 2 + char_width(name) + 1));
+    }
+    let mut result_sinks = Vec::new();
+    for (i, name) in d.outputs.iter().enumerate() {
+        let r = origin.row + laid.result_rows[i];
+        b.canvas.put(Pos::new(r, width), '▶');
+        b.canvas.text(Pos::new(r, width + 2), name);
+        result_sinks.push((Pos::new(r, width - 1), Dir::E));
+    }
+    b.scope(&d.body, &laid, origin, scope_id, &param_sources, &result_sinks);
+    b.wire()?;
+    let rows = b
+        .canvas
+        .chars
+        .iter()
+        .map(|r| r.iter().collect::<String>().trim_end().to_owned())
+        .collect();
+    Ok(Drawn { rows })
+}
+
+impl Builder {
+    /// Paints a scope's items and queues its wires. `params` are the first
+    /// cells of its parameters' wires; `results` its results' approaches.
+    fn scope(
+        &mut self,
+        scope: &Scope,
+        laid: &Laid,
+        origin: Pos,
+        scope_id: usize,
+        params: &[Pos],
+        results: &[(Pos, Dir)],
+    ) {
+        let at = |row: usize, col: usize| Pos::new(origin.row + row, origin.col + col);
+        // Where each item's output wires start, and its inputs' approaches.
+        let mut outs: Vec<Vec<(Pos, Vec<Pos>)>> = Vec::new();
+        let mut ins: Vec<Vec<(Pos, Dir)>> = Vec::new();
+        for (item, place) in scope.items.iter().zip(&laid.items) {
+            let p = at(place.row, place.col);
+            let (o, i) = match (&item.kind, &place.shape) {
+                (Kind::Call(word), Shape::Call { width, height }) => {
+                    self.node_box(p, *width, *height, word, item.inputs, item.outputs);
+                    let o = (0..item.outputs).map(|k| (Pos::new(p.row + 1 + k, p.col + width), vec![])).collect();
+                    let i = (0..item.inputs).map(|k| (Pos::new(p.row + 1 + k, p.col - 1), Dir::E)).collect();
+                    (o, i)
+                }
+                (Kind::Inline(word), Shape::Inline { word: w }) => {
+                    self.canvas.put(p, '▶');
+                    self.canvas.text(Pos::new(p.row, p.col + 2), word);
+                    (vec![(Pos::new(p.row, p.col + w + 3), vec![])], vec![(Pos::new(p.row, p.col - 1), Dir::E)])
+                }
+                (Kind::Const(text, _), Shape::Const { width, .. }) => {
+                    self.canvas.text(p, text);
+                    (vec![(Pos::new(p.row, p.col + width + 1), vec![])], vec![])
+                }
+                (Kind::Switch(arms), Shape::Switch(s)) => self.switch(p, arms, s),
+                _ => unreachable!("an item's shape matches its kind"),
+            };
+            outs.push(o);
+            ins.push(i);
+        }
+        for net in &scope.nets {
+            let id = self.next_net;
+            self.next_net += 1;
+            let (source, merges) = match net.from {
+                End::Param(i) => (params[i], vec![]),
+                End::Out(a, k) => outs[a][k].clone(),
+                _ => unreachable!("a wire starts at a source"),
+            };
+            let sinks: Vec<(Pos, Dir)> = net
+                .to
+                .iter()
+                .map(|t| match *t {
+                    End::Result(i) => results[i],
+                    End::In(b, k) => ins[b][k],
+                    _ => unreachable!("a wire ends at a sink"),
+                })
+                .collect();
+            // A constant right before its arrowhead is one cell of wire.
+            if let End::Out(a, _) = net.from
+                && let Shape::Const { attached: true, .. } = laid.items[a].shape
+            {
+                let cell = sinks[0].0;
+                self.canvas.chars[cell.row][cell.col] = '─';
+                self.canvas.occ[cell.row][cell.col] = Occ::Wire { net: id, dirs: E | W, forced: true };
+                continue;
+            }
+            self.jobs.push(Job { net: id, scope: scope_id, source, merges, sinks });
+        }
+    }
+
+    fn node_box(&mut self, p: Pos, width: usize, height: usize, word: &str, ins: usize, outs: usize) {
+        let cv = &mut self.canvas;
+        let (r0, c0, r1, c1) = (p.row, p.col, p.row + height - 1, p.col + width - 1);
+        cv.put(Pos::new(r0, c0), '┌');
+        cv.put(Pos::new(r0, c1), '┐');
+        cv.put(Pos::new(r1, c0), '└');
+        cv.put(Pos::new(r1, c1), '┘');
+        for c in c0 + 1..c1 {
+            cv.put(Pos::new(r0, c), '─');
+            cv.put(Pos::new(r1, c), '─');
+        }
+        for r in r0 + 1..r1 {
+            let k = r - r0 - 1;
+            cv.put(Pos::new(r, c0), if k < ins { '▶' } else { '│' });
+            cv.put(Pos::new(r, c1), if k < outs { '├' } else { '│' });
+        }
+        for r in r0 + 1..r1 {
+            for c in c0 + 1..c1 {
+                cv.put(Pos::new(r, c), ' ');
+            }
+        }
+        for (i, ch) in word.chars().enumerate() {
+            cv.put(Pos::new(r0 + 1, c0 + 2 + i), ch);
+        }
+    }
+
+    /// Paints a switch at `p` and lays out its arms. Returns its outputs'
+    /// wire starts (the last arm's, with the others merging) and its
+    /// inputs' approaches.
+    #[allow(clippy::type_complexity)]
+    fn switch(
+        &mut self,
+        p: Pos,
+        arms: &[crate::model::Arm],
+        s: &SwitchShape,
+    ) -> (Vec<(Pos, Vec<Pos>)>, Vec<(Pos, Dir)>) {
+        let (r0, c0, r1, c1) = (p.row, p.col, p.row + s.height - 1, p.col + s.width);
+        {
+            let cv = &mut self.canvas;
+            cv.put(Pos::new(r0, c0), '┌');
+            cv.put(Pos::new(r0, c1), '┐');
+            cv.put(Pos::new(r1, c0), '└');
+            cv.put(Pos::new(r1, c1), '┘');
+            for c in c0 + 1..c1 {
+                cv.put(Pos::new(r0, c), '─');
+                cv.put(Pos::new(r1, c), '─');
+            }
+            for r in r0 + 1..r1 {
+                cv.put(Pos::new(r, c0), '│');
+                cv.put(Pos::new(r, c1), '│');
+            }
+            if let Some((g, _)) = &arms[0].guard {
+                let title = format!(" {g} ");
+                for (i, ch) in title.chars().enumerate() {
+                    cv.put(Pos::new(r0, c0 + 2 + i), ch);
+                }
+            }
+            cv.put(Pos::new(r0, c0 + s.sel), '▼');
+        }
+        let mut ins = vec![(Pos::new(r0 - 1, c0 + s.sel), Dir::S)];
+        for (a, (laid, &top)) in s.arms.iter().zip(&s.arm_tops).enumerate() {
+            let h = laid.height.max(1);
+            if a > 0 {
+                let d = r0 + top - 1;
+                let cv = &mut self.canvas;
+                cv.put(Pos::new(d, c0), '├');
+                cv.put(Pos::new(d, c1), '┤');
+                for c in c0 + 1..c1 {
+                    cv.put(Pos::new(d, c), '┄');
+                }
+                if let Some((g, _)) = &arms[a].guard {
+                    let title = format!(" {g} ");
+                    for (i, ch) in title.chars().enumerate() {
+                        cv.put(Pos::new(d, c0 + 2 + i), ch);
+                    }
+                }
+            }
+            let id = self.next_scope;
+            self.next_scope += 1;
+            self.canvas.fill_scope(r0 + top, c0 + 1, r0 + top + h - 1, c1 - 1, id);
+            let origin = Pos::new(r0 + top, c0);
+            let mut params = Vec::new();
+            for &r in &laid.param_rows {
+                let row = origin.row + r;
+                self.canvas.put(Pos::new(row, c0), '▶');
+                params.push(Pos::new(row, c0 + 1));
+                ins.push((Pos::new(row, c0 - 1), Dir::E));
+            }
+            let mut results = Vec::new();
+            for &r in &laid.result_rows {
+                let row = origin.row + r;
+                self.canvas.put(Pos::new(row, c1), '▶');
+                results.push((Pos::new(row, c1 - 1), Dir::E));
+            }
+            self.scope(&arms[a].scope, laid, origin, id, &params, &results);
+        }
+        let outs = (0..s.arms[0].result_rows.len())
+            .map(|k| {
+                let rows: Vec<usize> = s.result_rows(k);
+                let main = Pos::new(r0 + *rows.last().expect("an arm"), c1 + 1);
+                let merges = rows[..rows.len() - 1].iter().map(|&r| Pos::new(r0 + r, c1 + 1)).collect();
+                (main, merges)
+            })
+            .collect();
+        (outs, ins)
+    }
+
+    /// Routes every queued wire: straight ones first, then the rest by
+    /// length.
+    fn wire(&mut self) -> Result<(), Fault> {
+        let mut jobs = std::mem::take(&mut self.jobs);
+        // Reserve each wire's first cell and every arrowhead's approach.
+        for j in &jobs {
+            for &p in std::iter::once(&j.source).chain(&j.merges) {
+                self.canvas.occ[p.row][p.col] = Occ::Wire { net: j.net, dirs: W, forced: true };
+            }
+            for &(p, d) in &j.sinks {
+                self.canvas.occ[p.row][p.col] = Occ::Wire { net: j.net, dirs: bit(d), forced: true };
+            }
+        }
+        let span = |j: &Job| -> (usize, usize) {
+            let bent = j.sinks.iter().filter(|(p, _)| p.row != j.source.row).count() + j.merges.len();
+            let len: usize = j.sinks.iter().map(|(p, _)| p.row.abs_diff(j.source.row) + p.col.abs_diff(j.source.col)).sum();
+            (bent, len)
+        };
+        jobs.sort_by_key(|j| (span(j), j.net));
+        for j in &jobs {
+            self.route(j)?;
+        }
+        for r in 0..self.canvas.rows() {
+            for c in 0..self.canvas.cols() {
+                match self.canvas.occ[r][c] {
+                    Occ::Wire { dirs, .. } => self.canvas.chars[r][c] = glyph(dirs),
+                    Occ::Cross => self.canvas.chars[r][c] = '┼',
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn route(&mut self, j: &Job) -> Result<(), Fault> {
+        // The branch that reaches farthest from the source's row goes first,
+        // as a spine for the others to join.
+        let mut sinks = j.sinks.clone();
+        sinks.sort_by_key(|(p, _)| {
+            (std::cmp::Reverse(p.row.abs_diff(j.source.row)), p.col.abs_diff(j.source.col), p.row, p.col)
+        });
+        let mut have_trunk = false;
+        for &(start, toward) in &sinks {
+            if start == j.source {
+                self.add_dirs(start, j.net, W | bit(toward));
+                have_trunk = true;
+                continue;
+            }
+            let heading = toward.opposite();
+            let to_source = !have_trunk;
+            let ground =
+                Ground { canvas: &self.canvas, net: j.net, scope: j.scope, trunk: to_source.then_some(j.source) };
+            let found = search(&ground, Start { pos: start, heading: Some(heading), straight: true }, &mut { BUDGET })
+                .map_err(|_| Fault::NoPath)?;
+            self.add_dirs(start, j.net, bit(toward));
+            self.lay(&found.path, j.net);
+            if to_source {
+                self.add_dirs(j.source, j.net, W);
+                have_trunk = true;
+            }
+        }
+        for &m in &j.merges {
+            let ground = Ground { canvas: &self.canvas, net: j.net, scope: j.scope, trunk: None };
+            let found = search(&ground, Start { pos: m, heading: Some(Dir::E), straight: true }, &mut { BUDGET })
+                .map_err(|_| Fault::NoPath)?;
+            self.add_dirs(m, j.net, W);
+            self.lay(&found.path, j.net);
+        }
+        Ok(())
+    }
+
+    /// Marks a found path as wire, joining each cell to the next.
+    fn lay(&mut self, path: &[Pos], net: usize) {
+        for w in path.windows(2) {
+            let d = shawline_route::toward(w[0], w[1]);
+            self.add_dirs(w[0], net, bit(d));
+            self.add_dirs(w[1], net, bit(d.opposite()));
+        }
+    }
+
+    fn add_dirs(&mut self, p: Pos, net: usize, dirs: u8) {
+        let occ = &mut self.canvas.occ[p.row][p.col];
+        *occ = match *occ {
+            Occ::Wire { net: n, dirs: d, forced } if n == net => Occ::Wire { net, dirs: d | dirs, forced },
+            Occ::Wire { dirs: d, .. } if d == E | W || d == N | S => Occ::Cross,
+            Occ::Cross => Occ::Cross,
+            _ => Occ::Wire { net, dirs, forced: false },
+        };
+    }
+}
+
+/// The budget for one wire's search.
+const BUDGET: usize = 400_000;
+
+struct Ground<'a> {
+    canvas: &'a Canvas,
+    net: usize,
+    scope: usize,
+    /// For the first branch, the source cell it must reach heading west;
+    /// later branches join the wire with a tee.
+    trunk: Option<Pos>,
+}
+
+impl Terrain for Ground<'_> {
+    fn cell(&self, p: Pos) -> Cell {
+        if p.row >= self.canvas.rows() || p.col >= self.canvas.cols() || self.canvas.scope[p.row][p.col] != self.scope {
+            return Cell::Blocked;
+        }
+        match self.canvas.occ[p.row][p.col] {
+            Occ::Free => Cell::Free,
+            Occ::Wire { net, dirs, forced: false } if net != self.net => {
+                if dirs == E | W {
+                    Cell::Line(true)
+                } else if dirs == N | S {
+                    Cell::Line(false)
+                } else {
+                    Cell::Blocked
+                }
+            }
+            _ => Cell::Blocked,
+        }
+    }
+
+    fn extra(&self, p: Pos) -> u32 {
+        let mut near = 0;
+        for d in Dir::ALL {
+            if let Some(q) = p.step(d)
+                && q.row < self.canvas.rows()
+                && q.col < self.canvas.cols()
+                && self.canvas.occ[q.row][q.col] != Occ::Free
+            {
+                near += 1;
+            }
+        }
+        CLEARANCE * near
+    }
+
+    fn goal(&self, p: Pos, heading: Dir) -> Option<u32> {
+        if p.row >= self.canvas.rows() || p.col >= self.canvas.cols() {
+            return None;
+        }
+        if let Some(src) = self.trunk {
+            return (p == src && heading == Dir::W).then_some(CELL);
+        }
+        match self.canvas.occ[p.row][p.col] {
+            Occ::Wire { net, dirs, forced: false } if net == self.net => {
+                // A straight cell or a corner gains a third arm: a tee.
+                let arm = bit(heading.opposite());
+                if dirs.count_ones() == 2 && dirs & arm == 0 {
+                    Some(TEE + CELL)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+}

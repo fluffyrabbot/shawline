@@ -14,6 +14,13 @@ shawline-syntax.workspace = true
 shawline-ir.workspace = true
 shawline-vm.workspace = true
 shawline-doc.workspace = true
+shawline-route.workspace = true
+
+
+[dev-dependencies]
+# The gallery example: drawings as SVG and PNG for people to judge.
+shawline-render.workspace = true
+resvg = "0.48.1"
 
 [lints]
 workspace = true
