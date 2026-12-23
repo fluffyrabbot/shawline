@@ -15,7 +15,7 @@ shawline-ir.workspace = true
 shawline-vm.workspace = true
 shawline-doc.workspace = true
 shawline-route.workspace = true
-
+shawline-fmt.workspace = true
 
 [dev-dependencies]
 # The gallery example: drawings as SVG and PNG for people to judge.
