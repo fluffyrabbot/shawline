@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::{Duration, Instant};
 
 use shawline_doc::Doc;
 use shawline_layout::generate::{self, Size};
@@ -14,7 +15,7 @@ use shawline_layout::{RefusalKind, draw, equiv};
 
 /// Everything wrong with drawing one sheet, or `Ok(None)` when it was
 /// drawn and passed, `Ok(Some(kind))` when it was refused.
-fn check(seed: u64, size: Size) -> Result<Option<RefusalKind>, String> {
+fn check(seed: u64, size: Size) -> Result<Option<(RefusalKind, String)>, String> {
     let sheet = generate::sheet(seed, size);
     let (program, diags) = shawline_ir::lower(&sheet);
     let input = program.ok_or_else(|| format!("the generated sheet doesn't lower: {diags:?}"))?;
@@ -22,7 +23,10 @@ fn check(seed: u64, size: Size) -> Result<Option<RefusalKind>, String> {
         .map_err(|panic| format!("draw panicked: {}", message(&*panic)))?;
     let text = match drawn {
         Ok(text) => text,
-        Err(refusal) => return Ok(Some(refusal.kind)),
+        Err(refusal) => {
+            let count: usize = sheet.definitions.iter().map(|d| nodes(&d.body)).sum();
+            return Ok(Some((refusal.kind, format!("{} ({count} nodes)", refusal.reason))));
+        }
     };
     let doc = Doc::new(text.as_str());
     let errors: Vec<String> =
@@ -39,6 +43,17 @@ fn check(seed: u64, size: Size) -> Result<Option<RefusalKind>, String> {
     Ok(None)
 }
 
+/// Every node in `g` and its switches' arms.
+fn nodes(g: &shawline_syntax::ast::Graph) -> usize {
+    g.nodes
+        .iter()
+        .map(|n| match &n.kind {
+            shawline_syntax::ast::NodeKind::Switch(sw) => 1 + sw.arms.iter().map(|a| nodes(&a.body)).sum::<usize>(),
+            _ => 1,
+        })
+        .sum()
+}
+
 fn message(panic: &(dyn std::any::Any + Send)) -> String {
     panic
         .downcast_ref::<&str>()
@@ -53,29 +68,42 @@ fn generated_sheets_are_drawn_faithfully() {
     let mut laid_out = 0;
     let mut refused: BTreeMap<&str, usize> = BTreeMap::new();
     let mut failed = Vec::new();
+    let start = Instant::now();
+    let mut times = Vec::new();
     for (label, size) in [("small", Size::SMALL), ("large", Size::LARGE)] {
+        let began_size = Instant::now();
         for seed in 0..n {
-            match check(seed, size) {
+            let began = Instant::now();
+            let checked = check(seed, size);
+            let took = began.elapsed();
+            if took > Duration::from_secs(2) {
+                eprintln!("{label} seed {seed}: took {took:.1?}");
+            }
+            match checked {
                 Ok(None) => laid_out += 1,
-                Ok(Some(kind)) => {
+                Ok(Some((kind, reason))) => {
                     *refused.entry(kind.name()).or_default() += 1;
                     if kind != RefusalKind::TooLarge {
-                        failed.push(format!("{label} seed {seed}: refused as {}", kind.name()));
+                        eprintln!("{label} seed {seed}: refused as {}: {reason}", kind.name());
+                        failed.push((label, seed));
                     }
                 }
-                Err(e) => failed.push(format!("{label} seed {seed}: {e}")),
+                Err(e) => {
+                    eprintln!("{label} seed {seed}: {e}");
+                    failed.push((label, seed));
+                }
             }
         }
-    }
-    for f in &failed {
-        eprintln!("{f}");
+        times.push(format!("{label} {:.1?}", began_size.elapsed()));
     }
     let refusals: Vec<String> = refused.iter().map(|(k, n)| format!("{k} {n}")).collect();
     eprintln!(
-        "seeds 0..{n} at both sizes: laid out {laid_out}, refused {} ({}), failed {}",
+        "seeds 0..{n} at both sizes: laid out {laid_out}, refused {} ({}), failed {}, in {:.1?} ({})",
         refused.values().sum::<usize>(),
         if refusals.is_empty() { "none".to_owned() } else { refusals.join(", ") },
-        failed.len()
+        failed.len(),
+        start.elapsed(),
+        times.join(", ")
     );
     assert!(failed.is_empty(), "{} generated sheets failed a check", failed.len());
 }
