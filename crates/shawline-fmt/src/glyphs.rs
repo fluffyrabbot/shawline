@@ -1,8 +1,6 @@
 //! SPEC §11 rules 1–2: canonical stroke characters and corner styles.
 
-use std::collections::HashSet;
-
-use shawline_grid::{Dir, Grid, Pos};
+use shawline_grid::{Cells, Dir, Grid, Pos};
 use shawline_shape::stroke::{self, E, Kind, N, S, Stroke, W};
 use shawline_shape::Diagram;
 
@@ -17,7 +15,9 @@ pub(crate) fn edits(grid: &Grid, diagram: &Diagram) -> Vec<Edit> {
         (ch != grid.get(p)).then_some((p, ch))
     };
 
-    let mut grouped = HashSet::new();
+    // Cells that are part of a box or a wire, whose edits go together.
+    let mut grouped = Cells::default();
+    let mut group = |p: Pos| grouped.set(p, true);
     let mut edits = Vec::new();
     for b in &diagram.boxes {
         let r = b.rect;
@@ -31,17 +31,17 @@ pub(crate) fn edits(grid: &Grid, diagram: &Diagram) -> Vec<Edit> {
         for d in &b.dividers {
             cells.extend((r.left..=r.right).map(|c| Pos::new(d.row, c)));
         }
-        grouped.extend(cells.iter().copied());
+        cells.iter().copied().for_each(&mut group);
         edits.push(cells.into_iter().filter_map(glyph).collect());
     }
     for w in &diagram.wires {
-        grouped.extend(w.cells.iter().copied());
+        w.cells.iter().copied().for_each(&mut group);
         edits.push(w.cells.iter().copied().filter_map(glyph).collect());
     }
     for row in 0..grid.height() {
         for col in 0..grid.row(row).len() {
             let p = Pos::new(row, col);
-            if !grouped.contains(&p) {
+            if !grouped.get(p) {
                 edits.extend(glyph(p).map(|e| vec![e]));
             }
         }
