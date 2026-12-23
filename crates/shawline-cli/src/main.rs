@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use std::{env, fs, io};
 
 use shawline_doc::Doc;
-use shawline_grid::Diagnostic;
+use shawline_grid::{Diagnostic, Severity};
 use shawline_render::{Paper, Poster, Theme};
 
 /// Where Studio is published (PLAN P12, Hosting): a link opens there.
@@ -21,7 +21,8 @@ commands:
   run       check, then run ·𐑥𐑱𐑯 (mayn), the main definition, and print its
             outputs
   fmt       print the canonical form (--fix: also move slipped border cells
-            home; --write: rewrite the file in place)
+            home; --relayout: draw the sheet afresh by automatic layout,
+            keeping its program; --write: rewrite the file in place)
   render    print an SVG drawing with each word's reading in a strip under
             its row (--dark: the dark theme)
   poster    print the drawing as an SVG poster on a paper page, titled with
@@ -76,7 +77,7 @@ fn main() -> ExitCode {
         return usage(&format!("unknown command `{command}`"));
     }
     let allowed: &[&str] = match *command {
-        "fmt" => &["--write", "--fix", "--plain"],
+        "fmt" => &["--write", "--fix", "--relayout", "--plain"],
         "render" => &["--dark", "--plain"],
         "poster" => &["--dark", "--plain", "--paper"],
         "link" => &[],
@@ -126,12 +127,31 @@ fn main() -> ExitCode {
 
     match *command {
         "fmt" => {
-            // On the grid, formatting always succeeds.
-            let text = if flag("--fix") { doc.fixed() } else { doc.formatted() }.unwrap_or_default();
+            if flag("--fix") && flag("--relayout") {
+                return usage("`--fix` and `--relayout` don't combine: relayout needs a sheet without errors");
+            }
+            // On the grid, formatting always succeeds; relayout can refuse.
+            let text = if flag("--relayout") {
+                match shawline_layout::relayout(&doc) {
+                    Ok(text) => text,
+                    Err(refusal) if refusal.kind == shawline_layout::RefusalKind::Invalid => {
+                        eprintln!("shawline: {path}: {}", message(&refusal.reason));
+                        let errors: Vec<Diagnostic> =
+                            doc.diagnostics().iter().filter(|d| d.severity() == Severity::Error).cloned().collect();
+                        return report_all(&errors);
+                    }
+                    Err(refusal) => {
+                        eprintln!("shawline: {path}: {}", message(&refusal.reason));
+                        return ExitCode::FAILURE;
+                    }
+                }
+            } else {
+                if flag("--fix") { doc.fixed() } else { doc.formatted() }.unwrap_or_default().to_owned()
+            };
             if !flag("--write") {
                 print!("{text}");
             } else if text != src
-                && let Err(e) = replace(path, text)
+                && let Err(e) = replace(path, &text)
             {
                 eprintln!("shawline: {path}: {e}");
                 return ExitCode::FAILURE;

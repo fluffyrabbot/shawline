@@ -17,6 +17,7 @@ shawline-doc.workspace = true
 shawline-vm.workspace = true
 shawline-render.workspace = true
 shawline-share.workspace = true
+shawline-layout.workspace = true
 shawline-word.workspace = true
 
 [lints]
