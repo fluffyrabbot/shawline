@@ -817,7 +817,10 @@ dialog::backdrop { background: color-mix(in srgb, #000 40%, transparent); }
 /* Print's frame holds the poster alone; it is never seen on screen. */
 .print-frame { position: fixed; right: 0; bottom: 0; width: 0; height: 0; border: 0; }
 
-/* A long note (a link that can't be read, say) takes a row of its own. */
+/* A long note (a link that can't be read, say) takes a row of its own. An
+   empty one takes nothing, not even its gap, so that a long one's coming
+   and going doesn't move the buttons. */
 #note { line-height: 1.35; }
+#note:empty { margin-right: -14px; }
 #note.long { flex-basis: 100%; order: 1; }
-.pane-head:has(#note.long) { flex-wrap: wrap; height: auto; min-height: 46px; row-gap: 6px; }
+.pane-head:has(#note.long) { flex-wrap: wrap; height: auto; min-height: 46px; row-gap: 8px; }

@@ -2,8 +2,9 @@
 // Smoke check for a Studio build, run after each publish (PLAN P12,
 // Hosting). Opens Studio in headless Chrome at a desktop width and at
 // 320 px, each in a fresh browser context so no draft carries over, and
-// checks that 03-double loads, draws and runs to 42 through the worker. A
-// failed request names a file that a stale or half-published build lacks.
+// checks that 03-double loads, draws, runs to 42 and is tidied, both on
+// workers. A failed request names a file that a stale or half-published
+// build lacks.
 //
 //   scripts/check-pages https://fluffyrabbot.github.io/shawline/
 //   scripts/check-pages playground/dist     served from 127.0.0.1 by this script
@@ -188,7 +189,7 @@ class DevTools {
   }
 }
 
-/** Opens `url` at `viewport` in a fresh browser context and runs the five checks. */
+/** Opens `url` at `viewport` in a fresh browser context and runs the six checks. */
 async function visit(url, viewport) {
   const deadline = Date.now() + VISIT_MS;
   const { browserContextId } = await devtools.send("Target.createBrowserContext");
@@ -213,7 +214,12 @@ async function visit(url, viewport) {
         sessions.add(parameters.sessionId);
         watch(parameters.sessionId)
           .then(() => devtools.send("Runtime.runIfWaitingForDebugger", {}, parameters.sessionId))
-          .catch((error) => problems.add(`could not watch the ${parameters.targetInfo.type}: ${error.message}`));
+          // One ended before it was watched, as a stopped Tidy's can be, is no problem.
+          .catch((error) => sessions.has(parameters.sessionId)
+            && problems.add(`could not watch the ${parameters.targetInfo.type}: ${error.message}`));
+        break;
+      case "Target.detachedFromTarget":
+        sessions.delete(parameters.sessionId);
         break;
       case "Runtime.exceptionThrown":
         problems.add(`uncaught exception: ${describeException(parameters.exceptionDetails)}`);
@@ -254,6 +260,10 @@ async function visit(url, viewport) {
       { width: viewport.width, height: viewport.height, deviceScaleFactor: 1, mobile: false },
       sessionId,
     );
+    // Run scrolls a stacked page to Output, smoothly unless told not to, and
+    // a click during that would miss.
+    const features = [{ name: "prefers-reduced-motion", value: "reduce" }];
+    await devtools.send("Emulation.setEmulatedMedia", { features }, sessionId);
     await devtools.send("Page.navigate", { url }, sessionId);
     const evaluate = (expression) => evaluateIn(sessionId, expression);
     const poll = (expression) => pollUntil(evaluate, expression, deadline);
@@ -291,6 +301,7 @@ async function visit(url, viewport) {
     }
 
     results.push(await checkRun(sessionId, evaluate, poll));
+    results.push(await checkTidy(sessionId, evaluate, poll));
 
     const found = [...[...failedRequests].map(([url, reason]) => `failed request: ${url} (${reason})`), ...problems];
     results.unshift(
@@ -315,23 +326,164 @@ async function watch(sessionId, { page = false } = {}) {
   await Promise.all(methods.map((method) => devtools.send(method, {}, sessionId)));
 }
 
-/** Clicks Run as a pointer would and waits for 42 in Output. */
-async function checkRun(sessionId, evaluate, poll) {
+/** Clicks the element `id` as a pointer would, with `held` run before the button is let go. False when it is missing or has no size. */
+async function click(sessionId, evaluate, id, held = null) {
   const centre = await evaluate(`(() => {
-    const button = document.getElementById("run");
-    if (!button) return null;
-    button.scrollIntoView({ block: "center" });
-    const box = button.getBoundingClientRect();
+    const target = document.getElementById(${JSON.stringify(id)});
+    if (!target) return null;
+    target.scrollIntoView({ block: "center" });
+    const box = target.getBoundingClientRect();
     return box.width && box.height ? { x: box.x + box.width / 2, y: box.y + box.height / 2 } : null;
   })()`);
-  if (!centre) return { passed: false, text: "Run is missing or has no size" };
+  if (!centre) return false;
   for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
+    if (type === "mouseReleased") await held?.();
     await devtools.send(
       "Input.dispatchMouseEvent",
       { type, x: centre.x, y: centre.y, button: "left", clickCount: type === "mouseMoved" ? 0 : 1 },
       sessionId,
     );
   }
+  return true;
+}
+
+/** Checks Tidy up to the first thing that doesn't hold, since each step starts where the last one left the page. */
+async function checkTidy(sessionId, evaluate, poll) {
+  for await (const [what, holds] of tidySteps(sessionId, evaluate, poll)) {
+    if (holds) continue;
+    const said = await evaluate(`document.getElementById("drawing-status").textContent`);
+    const text = `Tidy went wrong, and what comes after this wasn't tried. The drawing's status line says: ${JSON.stringify(said)}`;
+    return { passed: false, text, details: [`didn't hold: ${what}`] };
+  }
+  return { passed: true, text: `Tidy redraws ${EXAMPLE} from a worker, which Stop, typing, undo or another sheet ends, and never in the middle of something` };
+}
+
+/**
+ * Tidy's wiring in the page, which no Node check reaches: yields what should
+ * hold and whether it does. Its message to the worker is held back until
+ * `release`, so a press waits for as long as each step needs, however small
+ * the sheet.
+ */
+async function* tidySteps(sessionId, evaluate, poll) {
+  const text = () => evaluate(`document.getElementById("editor").value`);
+  const label = `document.getElementById("tidy").textContent`;
+  const status = `document.getElementById("drawing-status").textContent`;
+  const note = `document.getElementById("note").textContent`;
+  /** How far down the page Tidy is, however it is scrolled. */
+  const row = () => evaluate(`Math.round(document.getElementById("tidy").getBoundingClientRect().y + scrollY)`);
+  const asked = () => evaluate("tidying.held.length");
+  const ended = () => evaluate("tidying.ended");
+  const release = () => evaluate("tidying.held.splice(0).forEach((send) => send())");
+  const press = async (key, code, modifiers = 0) => {
+    await evaluate(`document.getElementById("drawing").focus()`);
+    for (const type of ["rawKeyDown", "keyUp"]) {
+      await devtools.send("Input.dispatchKeyEvent", { type, key, windowsVirtualKeyCode: code, modifiers }, sessionId);
+    }
+  };
+  const undo = () => press("z", 90, 4);
+  const typeLine = () => evaluate(`(() => {
+    const editor = document.getElementById("editor");
+    editor.focus();
+    editor.setSelectionRange(editor.value.length, editor.value.length);
+    document.execCommand("insertText", false, "\\n");
+  })()`);
+  await evaluate(`(() => {
+    const { postMessage, terminate } = Worker.prototype;
+    window.tidying = { held: [], ended: 0 };
+    Worker.prototype.postMessage = function (job) {
+      if (job?.kind === "layout") tidying.held.push(() => postMessage.call(this, job));
+      else postMessage.call(this, job);
+    };
+    Worker.prototype.terminate = function () {
+      tidying.ended++;
+      terminate.call(this);
+    };
+  })()`);
+  const original = await text();
+
+  yield ["Tidy is there, and has a size", await click(sessionId, evaluate, "tidy")];
+  yield ["a press sends the layout to a worker", (await asked()) === 1];
+  yield ["its button reads Stop", await poll(`${label} === "Stop" || null`)];
+  yield ["the status line says it is at work", (await evaluate(status)) === "Tidying the sheet… Escape stops it."];
+  await click(sessionId, evaluate, "tidy");
+  yield ["Stop ends the worker", (await ended()) === 1 && (await evaluate(label)) === "Tidy"];
+
+  await press("t", 84);
+  await typeLine();
+  yield ["typing ends the worker", (await ended()) === 2];
+
+  await press("t", 84);
+  await undo();
+  yield ["undo ends the worker and leaves the edit before it", (await ended()) === 3 && (await text()) === `${original}\n`];
+  await undo();
+  yield ["the next undo takes that edit back", (await text()) === original];
+
+  // A row put in at the cursor, moved into the first definition, is many
+  // lines written, and one change.
+  for (let row = 0; row < 3; row++) await press("ArrowDown", 40);
+  for (let col = 0; col < 2; col++) await press("ArrowRight", 39);
+  await press("t", 84);
+  await press("r", 82);
+  yield ["an edit in the drawing ends the worker and says so", (await ended()) === 4 && (await text()) !== original
+    && (await evaluate(status)) === "Tidy stopped: the sheet changed first."];
+  await undo();
+
+  // The tour opens the same text in a slot of its own, so nothing changes to
+  // end the press or clear its words.
+  await press("t", 84);
+  yield ["T is at work", await poll(`${status}.startsWith("Tidying") || null`)];
+  await click(sessionId, evaluate, "tour-start");
+  yield ["opening a sheet with the same text ends the worker", await poll("tidying.ended === 5 || null")];
+  yield ["and nothing still says Tidy is at work", !(await evaluate(status)).startsWith("Tidying")];
+  await release();
+  await delay(500);
+  yield ["nothing ended is ever written", (await text()) === original];
+
+  for (const [what, act] of [["a key", () => press("]", 221)], ["a click", () => click(sessionId, evaluate, "output")]]) {
+    // On a text of its own, so no answer is kept for it yet.
+    await typeLine();
+    const before = await text();
+    await click(sessionId, evaluate, "tidy");
+    await act();
+    await evaluate(`${note} = ""`);
+    const was = await row();
+    await release();
+    yield [`a drawing that comes after ${what} is said to be ready`, await poll(`${status}.startsWith("Tidy is ready.") || null`)];
+    yield [`a drawing that comes after ${what} isn't written`, (await text()) === before];
+    yield ["the note says so too, and doesn't move Tidy from under the next press", (await evaluate(note)).startsWith("Tidy is ready.") && Math.abs((await row()) - was) <= 1];
+    await press("t", 84);
+    yield [`a drawing that comes after ${what} goes in on the next press`, (await text()) !== before && (await asked()) === 0];
+    yield ["and nothing still says it is ready", (await evaluate(note)) === ""];
+    await undo();
+  }
+
+  await typeLine();
+  const untidy = await text();
+  await click(sessionId, evaluate, "tidy");
+  await poll(`${label} === "Stop" || null`);
+  await click(sessionId, evaluate, "tidy", async () => {
+    await release();
+    await poll(`${label} === "Tidy" || null`);
+  });
+  yield ["a press on Stop doesn't put in a drawing that comes before it is let go", (await text()) === untidy];
+
+  await typeLine();
+  const last = await text();
+  await click(sessionId, evaluate, "tidy");
+  // A pointer move and the wheel don't count as something done: a trackpad
+  // coasts on after a press.
+  await evaluate(`addEventListener("wheel", () => (tidying.wheeled = true), { once: true })`);
+  for (const type of ["mouseMoved", "mouseWheel"]) {
+    await devtools.send("Input.dispatchMouseEvent", { type, x: 150, y: 300, deltaX: 0, deltaY: 40 }, sessionId);
+  }
+  yield ["the wheel reaches the page", await poll("tidying.wheeled || null")];
+  await release();
+  yield ["a drawing that comes when nothing else was done goes in by itself", await poll(`document.getElementById("editor").value !== ${JSON.stringify(last)} || null`)];
+}
+
+/** Clicks Run and waits for 42 in Output. */
+async function checkRun(sessionId, evaluate, poll) {
+  if (!(await click(sessionId, evaluate, "run"))) return { passed: false, text: "Run is missing or has no size" };
   const shown = await poll(`(() => {
     const lines = document.getElementById("output").textContent.split("\\n").map((line) => line.trim());
     return lines.includes(${JSON.stringify(EXPECTED_OUTPUT)}) ? true : null;

@@ -386,6 +386,22 @@ function unnamedPort(view, at) {
 }
 
 /**
+ * How long a press of Tidy or Inline waits before the page says it is at
+ * work, in milliseconds. An everyday sheet is done long before.
+ */
+export const WORKING_MS = 500;
+/** What a press that was ended says, after its name. */
+const STOPPED = "stopped. The sheet is as it was.";
+const CHANGED = "stopped: the sheet changed first.";
+
+/**
+ * The map of a redrawn sheet, as `apply` gives it: no box, text or wire is
+ * found again, since nothing keeps its place, and a cell stays put. So a
+ * layout's own map needn't leave its worker.
+ */
+const REDRAWN = { map_box() {}, map_text() {}, map_wire() {}, map_cell: (row, col) => ({ row, col }), free() {} };
+
+/**
  * The drawing's editing state. `host` gives it the page:
  *
  * - `apply(doc, edit)`: the wasm export;
@@ -393,8 +409,15 @@ function unnamedPort(view, at) {
  * - `doc(text)`, `view(text)`: the revision of a text and its `readView`;
  * - `seed(doc)`: keeps an edit's revision for the reads that follow, and
  *   returns its text;
+ * - `layout(text, edit)`: works Tidy or Inline out off the main thread and
+ *   answers through `answered`; `stopLayout()`: ends that;
+ * - `acts()`: how many things the reader has done, counted, which tells a
+ *   press whether it was the last; `workingChanged()`: `working` changed;
  * - `refused(refusal, edit, then)`, `status(text, kind)`: say what
  *   happened; a refusal carries the edit and its follow-up, for Make room;
+ *   `statusTaken()`: whether the Box tool or a box being moved has the status line;
+ *   `note(text)`: says it beside the Tidy button; `unsay(text)`: clears it
+ *   from both, unless something else has been said there since;
  * - `changed()`: the selection, cursor or held revision changed;
  * - `palette(at, mode, to)` (`"place"`, `"inline"` on a wire, or
  *   `"source"` to feed the unwired arrowhead `to`),
@@ -402,7 +425,8 @@ function unnamedPort(view, at) {
  *   `extracting()` (Make definition's name field, focused), `help()`,
  *   `zoom(how)`: open things;
  * - `gloss()`: whether descriptions include readings;
- * - `portNames`: wasm's `port_names()`, the names new ports take.
+ * - `portNames`: wasm's `port_names()`, the names new ports take;
+ * - `timers` stands in for the page's in tests.
  */
 export class Studio {
   constructor(host) {
@@ -421,8 +445,16 @@ export class Studio {
     this.scrub = null;
     /** `B`'s box being drawn from the keyboard: `{ from }`, its first corner, to the cursor. */
     this.sketch = null;
-    /** Tidy's and Inline's results on one revision: `{ base, results }`, each result by its edit. */
+    /** Tidy's and Inline's answers on one text: `{ base, answers }`, each by its edit. */
     this.laid = null;
+    /** The layout the host is working out: `{ key, laid, done }`, its edit, where its answer is kept, and who hears it. */
+    this.job = null;
+    /** The press waiting for that layout (`press`), or null when it is for a hover. */
+    this.pressed = null;
+    /** The edit whose press has waited `WORKING_MS`, by its JSON, or null. Its button reads Stop. */
+    this.working = null;
+    /** What a press said that holds only until `stopLayout` (`sayForNow`), or null. */
+    this.saidForNow = null;
   }
 
   /** The text shown and edited: a held preview, or the editor's. */
@@ -863,6 +895,7 @@ export class Studio {
         this.stepPorts(e.key.toLowerCase() === "i" ? "inputs" : "outputs", e.key === e.key.toUpperCase() ? -1 : 1);
         return true;
       case "Escape":
+        if (this.stopLayout()) return true;
         if (this.selection) this.select(null);
         else if (this.cursor) (this.cursor = null), this.host.changed();
         this.host.status("");
@@ -1282,78 +1315,152 @@ export class Studio {
     this.edit({ kind: how, axis, at: { ...this.cursor }, count: 1 });
   }
 
-  // Tidy and Inline: automatic layout. Each redraws much of the sheet, so
-  // its result is computed only when asked for (a hover, a focus or a
-  // press), kept for the revision it was made on, and shared by the ghost
-  // and the press.
+  // Tidy and Inline: automatic layout. Each redraws much of the sheet and
+  // takes a second or more on the largest, so the host works it out off the
+  // main thread, one at a time, when a hover, a focus or a press asks. An
+  // answer is plain text, kept for the text it was made on, and shared by
+  // the ghost and the press. A new drawing goes in by itself only when the
+  // reader has done nothing since the press, so it never pulls the sheet
+  // away in the middle of something. Otherwise the next press puts it in.
+
+  /** The answer kept for an edit of the shown text, by the edit's JSON, or undefined. */
+  kept(key) {
+    const base = this.text;
+    if (this.laid?.base !== base) this.laid = { base, answers: new Map() };
+    return this.laid.answers.get(key);
+  }
 
   /**
-   * Tidy's or Inline's result on the shown revision, as `apply` gives it,
-   * computed at most once per revision and edit. The studio keeps it: the
-   * caller frees nothing.
+   * A hover: hands `done` Tidy's or Inline's answer, `{ ok: true, text,
+   * tidied }` or a refusal, at once when it is kept. When there is none to
+   * give, `done` isn't called. It asks for nothing while a press waits.
    */
-  layout(edit) {
-    const base = this.text;
-    if (this.laid?.base !== base) {
-      this.forget();
-      this.laid = { base, results: new Map() };
-    }
+  layout(edit, done) {
     const key = JSON.stringify(edit);
-    let result = this.laid.results.get(key);
-    if (!result) {
-      result = this.host.apply(this.doc(), edit);
-      this.laid.results.set(key, result);
-    }
-    return result;
+    const kept = this.kept(key);
+    if (kept) done(kept);
+    else if (!this.pressed) this.ask(edit, key, done);
   }
 
-  /** What Tidy or Inline would make of the shown revision, for a ghost, as `trial` gives it. */
-  laidOut(edit) {
-    const result = this.layout(edit);
-    return result.ok ? { ok: true, text: result.doc.text } : result;
-  }
-
-  /** Frees the kept results of Tidy and Inline. */
-  forget() {
-    for (const r of this.laid?.results.values() ?? []) {
-      if (!r.ok) continue;
-      r.map?.free();
-      r.doc.free();
-    }
-    this.laid = null;
+  /** Has the host work out an edit, in place of any other. One already under way goes on, for `done`. */
+  ask(edit, key, done) {
+    if (this.job?.key === key) return void (this.job.done = done);
+    if (this.job) this.host.stopLayout();
+    this.job = { key, laid: this.laid, done };
+    this.host.layout(this.laid.base, edit);
   }
 
   /**
-   * Writes a kept layout result as one undo step, even when it was made on
-   * the formatted text: the edit redraws what formatting would have. The
-   * selection follows the map only when the map starts from the text shown.
+   * The host's answer to `layout`, or `{ failed }`: why there is none, after
+   * the press's name. That isn't kept, and a hover says nothing.
    */
-  laidDown(edit) {
-    const base = this.text;
-    const result = this.layout(edit);
-    this.laid.results.delete(JSON.stringify(edit));
-    const { text, map, tidied } = this.settle(result);
-    if (tidied) map?.free();
-    this.commit({ text, map: tidied ? null : map, tidied: false }, base);
-    return text;
+  answered(answer) {
+    const { key, laid, done } = this.job;
+    this.job = null;
+    if (answer.failed) return void this.stopLayout(answer.failed, "refused");
+    answer.base = laid.base;
+    laid.answers.set(key, answer);
+    done(answer);
+  }
+
+  /** The text changed, so a layout under way is of an older one. */
+  textChanged() {
+    this.stopLayout(CHANGED);
+  }
+
+  /**
+   * Ends the layout under way, and the press waiting for it, which says
+   * `why` after its name, or nothing for null. True when one was waiting.
+   */
+  stopLayout(why = STOPPED, kind = "hint") {
+    if (this.job) this.host.stopLayout();
+    const press = this.pressed;
+    this.job = this.pressed = null;
+    if (this.working) {
+      this.working = null;
+      this.host.workingChanged();
+    }
+    this.host.unsay(this.saidForNow);
+    if (press && why) this.tell(`${press.name} ${why}`, kind, press.beside || why === CHANGED);
+    return Boolean(press);
+  }
+
+  /** Says how a press went, and `beside` its button too: on a narrow window the status line can be below the fold. */
+  tell(words, kind, beside) {
+    this.host.status(words, kind);
+    if (beside) this.host.note(words);
+  }
+
+  /**
+   * Says what holds only until `stopLayout`, which takes it back. A box or
+   * rectangle being drawn, wiring, a held preview, a box being moved and the
+   * Box tool keep the status line, which has words of theirs.
+   */
+  sayForNow(words, beside = false) {
+    this.host.unsay(this.saidForNow);
+    this.saidForNow = words;
+    if (!this.sketch && !this.wiring && !this.held && !this.host.statusTaken()) this.host.status(words, "hint");
+    if (beside) this.host.note(words);
+  }
+
+  /**
+   * A press of Tidy or Inline, whose `finish(answer, beside)` runs at once
+   * when the answer is kept. Otherwise the press waits, the sheet stays
+   * editable, and a newer press wins. `doing` is said while it is worked
+   * out, and `ready` when its drawing is kept for the next press.
+   */
+  press(edit, { name, doing, ready, beside = false }, finish) {
+    const key = JSON.stringify(edit);
+    const acts = this.host.acts();
+    if (this.pressed?.key === key) {
+      this.pressed.acts = acts;
+      this.pressed.beside ||= beside;
+      return;
+    }
+    const kept = this.kept(key);
+    // A hover's layout for the same edit becomes this press's.
+    if (this.job?.key !== key) this.stopLayout(null);
+    if (kept) return void finish(kept, beside);
+    const press = (this.pressed = { key, name, beside, acts });
+    (this.host.timers ?? globalThis).setTimeout(() => {
+      if (this.pressed !== press) return;
+      this.working = key;
+      this.host.workingChanged();
+      if (this.host.acts() === press.acts) this.sayForNow(`${doing}… Escape stops it.`);
+    }, WORKING_MS);
+    this.ask(edit, key, (answer) => {
+      const writes = answer.ok && answer.text !== answer.base;
+      // A nudge held since is a change too, though not in the editor yet.
+      if (writes && answer.base !== this.text) return this.textChanged();
+      this.stopLayout(null);
+      if (writes && this.host.acts() !== press.acts) this.sayForNow(ready, true);
+      else finish(answer, press.beside);
+    });
+  }
+
+  /**
+   * Writes an answer's text as one undo step, even when it was made on the
+   * formatted text: the edit redraws what formatting would have. The
+   * selection follows only when the answer starts from the text shown.
+   */
+  redraw({ text, tidied }) {
+    this.commit({ text, map: tidied ? null : REDRAWN, tidied: false });
   }
 
   /**
    * T, or Tidy: draws the whole sheet afresh by automatic layout, the
    * program unchanged, as one undo step. Refused (errors in the sheet, or
-   * one too large), the status line says why. Returns what it said.
+   * one too large), the status line says why. The button has it said
+   * `beside` it too.
    */
-  tidy() {
-    const edit = { kind: "tidy" };
-    const result = this.layout(edit);
-    const said = (words, kind) => {
-      this.host.status(words, kind);
-      return words;
-    };
-    if (!result.ok) return said(result.reason, "refused");
-    if (result.doc.text === this.text) return said("The sheet is already tidy.", "hint");
-    this.laidDown(edit);
-    return said("Tidied the sheet: the program is unchanged.", "hint");
+  tidy({ beside = false } = {}) {
+    const ready = "Tidy is ready. Press it again to put the new drawing in.";
+    this.press({ kind: "tidy" }, { name: "Tidy", doing: "Tidying the sheet", ready, beside }, (answer, beside) => {
+      if (!answer.ok) return this.tell(answer.reason, "refused", beside);
+      if (answer.text === answer.base) return this.tell("The sheet is already tidy.", "hint", beside);
+      this.redraw(answer);
+      this.tell("Tidied the sheet: the program is unchanged.", "hint", beside);
+    });
   }
 
   /**
@@ -1380,20 +1487,19 @@ export class Studio {
       return void this.host.status(why, "hint");
     }
     const { at, name } = call;
-    const edit = { kind: "inline", at };
-    const result = this.layout(edit);
-    if (!result.ok) {
-      this.host.refused(result, null);
-      return false;
-    }
-    const before = this.doc().definition_names().length;
-    const text = this.laidDown(edit);
-    const gone = this.host.doc(text).definition_names().length < before;
-    this.host.status(
-      `Inlined ·${name}: its body runs where the call was${gone ? `, and ·${name} went, since nothing calls it now` : ""}.`,
-      "hint",
-    );
-    return true;
+    // Selecting something else is what most often keeps this drawing out, and
+    // then "press it again" would inline another call.
+    const ready = `Inline is ready. Select the same call of ·${name} and press Inline again to put the new drawing in.`;
+    this.press({ kind: "inline", at }, { name: "Inline", doing: `Inlining ·${name}`, ready }, (answer) => {
+      if (!answer.ok) return void this.host.refused(answer, null);
+      const before = this.doc().definition_names().length;
+      this.redraw(answer);
+      const gone = this.host.doc(answer.text).definition_names().length < before;
+      this.host.status(
+        `Inlined ·${name}: its body runs where the call was${gone ? `, and ·${name} went, since nothing calls it now` : ""}.`,
+        "hint",
+      );
+    });
   }
 
   // `W`: wiring from the keyboard.
@@ -1663,7 +1769,11 @@ export class Ghost {
     }, GHOST_MS));
   }
 
-  /** The pointer or the focus left it, it was pressed, or the sheet changed. */
+  /**
+   * The pointer or the focus left it, it was pressed, or the sheet changed.
+   * A layout under way goes on: a click focuses the button first, which
+   * leaves and enters it again, and must find the one its hover began.
+   */
   leave() {
     if (this.timer !== null) this.timers.clearTimeout(this.timer);
     this.timer = null;
@@ -1702,7 +1812,7 @@ export const KEYS = [
   ["Space + drag", "Pan"],
   ["Ctrl or ⌘ + Z", "Undo; with Shift, redo"],
   ["Ctrl or ⌘ + Enter", "Run the program"],
-  ["Escape", "Stop drawing a box, selecting or wiring, leave the Box tool, clear the selection, then the cursor"],
+  ["Escape", "Stop drawing a box, selecting or wiring, leave the Box tool, stop a Tidy or Inline under way, clear the selection, then the cursor"],
   ["Tab", "Leave the drawing"],
   ["?", "Show or hide this list"],
 ];

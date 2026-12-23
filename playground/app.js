@@ -297,6 +297,7 @@ function changed() {
   showStatus();
   withdrawRoom();
   layoutGhost?.leave();
+  studio?.textChanged();
   showOutputAge();
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(refresh, 120);
@@ -1604,8 +1605,10 @@ drawing.addEventListener("keydown", (e) => {
     return;
   }
   if (mod && e.key.toLowerCase() === "z") {
-    // The drawing has no history of its own: undo is the editor's.
+    // The drawing has no history of its own: undo is the editor's. A Tidy
+    // or Inline still waiting is the last thing asked for, so it goes first.
     e.preventDefault();
+    if (!e.shiftKey && studio.stopLayout()) return;
     endDrag();
     studio.drop();
     const ring = drawing.matches(":focus-visible");
@@ -1757,9 +1760,7 @@ function inlineButton({ at, name }) {
   const button = el("button", "quiet inline-call", "Inline");
   button.type = "button";
   button.title = `Put the body of ·${name} in this node's place, laying out what calls it afresh. Hover to see it drawn (N)`;
-  ghostOn(button, { kind: "inline", at });
-  button.addEventListener("click", () => {
-    layoutGhost.leave();
+  layoutButton(button, { kind: "inline", at }, () => {
     studio.inline();
     focusDrawing(false);
   });
@@ -2070,6 +2071,8 @@ addEventListener("scroll", (e) => menu && !menu.contains(e.target) && closeMenu(
 // the drawing has no badges, and the status beside the Values switch says
 // why.
 
+/** Runs, traces and layouts each have a worker of their own (worker.js). */
+const spawn = () => new Worker(asset("worker.js"), { type: "module" });
 const TRACE_LIMIT_MS = 4000;
 const FIRST_CALL = "Each wire shows the value it carried during the first call of its definition.";
 
@@ -2083,7 +2086,7 @@ let traceAsked = 0;
 // One trace at a time. A result for a text since edited is dropped: the
 // newer text's trace is waiting, or is about to be asked for.
 const tracer = new Flight({
-  spawn: () => new Worker(asset("worker.js"), { type: "module" }),
+  spawn,
   limit: TRACE_LIMIT_MS,
   current: () => traceAsked,
   settle: (job, outcome) => {
@@ -2242,7 +2245,7 @@ document.addEventListener("selectionchange", () => {
 // is dimmed and says so, and its error no longer links into the text.
 
 const runner = new Flight({
-  spawn: () => new Worker(asset("worker.js"), { type: "module" }),
+  spawn,
   limit: RUN_LIMIT_MS,
   settle: finish,
 });
@@ -2336,8 +2339,8 @@ editor.addEventListener("keydown", (e) => {
 // Format, theme, examples.
 
 let noteTimer;
-/** Characters past which a note takes a row of its own. */
-const LONG_NOTE = 60;
+/** Characters past which a note takes a row of its own, so that it doesn't squeeze or move the buttons. */
+const LONG_NOTE = 50;
 function note(text) {
   const shown = $("note");
   shown.textContent = text;
@@ -2348,6 +2351,12 @@ function note(text) {
     shown.textContent = "";
     shown.classList.remove("long");
   }, Math.max(2500, text.length * 60));
+}
+
+/** Clears `words` from the status line and the note, wherever they are still the last thing said. */
+function unsay(words) {
+  if (statusLine.dataset.plain === words) showStatus();
+  if ($("note").textContent === words) note("");
 }
 
 $("format").addEventListener("click", () => {
@@ -2363,26 +2372,91 @@ $("format").addEventListener("click", () => {
 
 // Tidy and Inline (automatic layout): hovered or focused for a beat, the
 // button draws the sheet its edit would leave as a ghost, as a Fix button
-// does; pressed, it makes the edit as one undo step. The result is computed
-// on the first hover, focus or press, and kept for that revision.
+// does; pressed, it makes the edit as one undo step. Both are worked out on
+// a worker, since the largest sheets take a second or more, and ending the
+// worker is what stops one. What a press does until its answer comes is
+// studio.js's.
 
-/** Draws what `edit` would leave as a ghost while `button` is hovered or focused. */
-function ghostOn(button, edit) {
-  const enter = () => layoutGhost?.enter((done) => done(studio.laidOut(edit)));
+/** Far past the slowest sheet inside the layout's own limits, on a slow phone. The reader can stop one sooner. */
+const LAYOUT_LIMIT_MS = 60_000;
+
+const layouts = new Flight({
+  spawn,
+  limit: LAYOUT_LIMIT_MS,
+  settle: (job, { answer, timedOut, failed, broken }) => {
+    // An idle worker that broke: the next layout starts a fresh one.
+    if (!job) return;
+    if (answer) return studio.answered(answer);
+    if (timedOut) return studio.answered({ failed: `took longer than ${LAYOUT_LIMIT_MS / 1000} s, so it was stopped. The sheet is as it was.` });
+    const why = failed ?? broken;
+    studio.answered({ failed: `failed${why ? ` (${why})` : ""}. The sheet is as it was. Try again.` });
+  },
+});
+
+/**
+ * How many keys, presses and clicks there have been, anywhere on the page.
+ * A Tidy or Inline goes in by itself only when there was none since it was
+ * pressed. A modifier alone or a key's repeats are nothing new, and nor are
+ * pointer moves and the wheel: a trackpad still coasting when T is pressed
+ * mustn't hold a small sheet's Tidy back. A finger that scrolls does count:
+ * it goes down as any press does, and a write could stop the page under it.
+ */
+let acts = 0;
+const MODIFIERS = ["Alt", "AltGraph", "CapsLock", "Control", "Meta", "Shift"];
+for (const type of ["keydown", "pointerdown", "click"]) {
+  addEventListener(type, (e) => {
+    if (!e.repeat && !MODIFIERS.includes(e.key)) acts++;
+  }, { capture: true });
+}
+
+/**
+ * Makes `button` Tidy's or Inline's: a ghost of `edit` while hovered or
+ * focused, and on a click `press()`, or the end of its own press once it
+ * reads Stop.
+ */
+function layoutButton(button, edit, press) {
+  const enter = () => layoutGhost?.enter((done) => studio.layout(edit, done));
   const leave = () => layoutGhost?.leave();
   button.addEventListener("pointerenter", enter);
   button.addEventListener("focus", enter);
   button.addEventListener("pointerleave", leave);
   button.addEventListener("blur", leave);
+  Object.assign(button.dataset, { layout: JSON.stringify(edit), label: button.textContent });
+  labelLayout(button);
+  // Enter held down would press it, stop it and press it again.
+  button.addEventListener("keydown", (e) => e.repeat && e.key === "Enter" && e.preventDefault());
+  // A press is for what the button read as it went down: the answer can come
+  // before it is let go, and a press on Stop mustn't put the drawing in. Any
+  // other click, by Enter or a screen reader, is for what the button reads now.
+  let down = null;
+  const goesDown = () => (down = { acts, stops: readsStop(button) });
+  button.addEventListener("pointerdown", goesDown);
+  button.addEventListener("keydown", (e) => e.key === " " && !e.repeat && goesDown());
+  button.addEventListener("click", () => {
+    leave();
+    if (down?.acts === acts - 1 ? down.stops : readsStop(button)) studio.stopLayout();
+    else press();
+  });
 }
 
-ghostOn($("tidy"), { kind: "tidy" });
-$("tidy").addEventListener("click", () => {
-  layoutGhost?.leave();
-  // Said beside the button too, as Format does: on a narrow window the
-  // drawing's status line can be below the fold.
-  const said = studio?.tidy();
-  if (said) note(said);
+const readsStop = (button) => studio?.working === button.dataset.layout;
+
+function labelLayout(button) {
+  // The words change within their text node: WebKit sends no click for a
+  // press whose node was replaced meanwhile.
+  button.firstChild.data = readsStop(button) ? "Stop" : button.dataset.label;
+}
+
+layoutButton($("tidy"), { kind: "tidy" }, () => studio?.tidy({ beside: true }));
+
+// Escape ends a waiting Tidy or Inline from anywhere, since pressing Tidy
+// can leave focus on its button. So does undo: the first one ends the press,
+// and the next takes back an edit.
+addEventListener("keydown", (e) => {
+  const undo = (e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z";
+  if (e.key !== "Escape" && !undo) return;
+  if (e.defaultPrevented || e.isComposing || document.querySelector("dialog[open]")) return;
+  if (studio?.stopLayout()) e.preventDefault();
 });
 
 $("theme").addEventListener("click", () => {
@@ -2534,6 +2608,8 @@ function showEdited() {
  */
 function enter(next) {
   if (next !== TOUR_SLOT) tour.stop();
+  // Not left to `changed`: a sheet with the same text changes nothing.
+  studio?.stopLayout(null);
   if (slot === null) {
     editor.readOnly = false;
     $("note").textContent = "";
@@ -2748,8 +2824,15 @@ async function main() {
     doc: (text) => docs.get(text),
     view: viewOf,
     seed: (d) => docs.seed(d),
+    layout: (src, edit) => layouts.request({ kind: "layout", src, edit, rev }),
+    stopLayout: () => layouts.stop(),
+    acts: () => acts,
+    workingChanged: () => document.querySelectorAll("[data-layout]").forEach(labelLayout),
     refused,
     status: showStatus,
+    statusTaken: () => boxTool.on || drag?.kind === "box",
+    note,
+    unsay,
     changed: selectionChanged,
     mapped: carryValues,
     previewed: (text) => requestTrace(text),
@@ -2822,6 +2905,7 @@ async function main() {
   // A placement skipped while the switch had focus happens when focus leaves.
   runState.addEventListener("focusout", () => setTimeout(placeRunState));
   runner.warm();
+  layouts.warm();
 
   try {
     names = await fetchOk(asset("examples/index.json"), "json");

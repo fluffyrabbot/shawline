@@ -9,7 +9,8 @@
 //   so a newer request can neither extend an older job's limit nor leave it
 //   running unwatched.
 // - A worker whose module panicked (`failed`) is retired the same way: a
-//   trapped module can't be trusted again.
+//   trapped module can't be trusted again. So is one that says it is
+//   `spent`: wasm memory only grows, and ending the worker gives it back.
 // - A worker ended here is replaced at once, so the next job finds one
 //   loaded. One that broke isn't, until there is a job for it: a module that
 //   never loads would break again at once.
@@ -77,7 +78,7 @@ export class Flight {
   hire() {
     const worker = this.spawn();
     worker.onmessage = ({ data }) => {
-      if (worker === this.worker && this.job) this.end(this.job, data, Boolean(data.failed));
+      if (worker === this.worker && this.job) this.end(this.job, data, Boolean(data.failed || data.spent));
     };
     worker.onerror = (e) => {
       e.preventDefault?.();

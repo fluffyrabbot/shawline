@@ -541,6 +541,13 @@ test("Flight.stop ends the worker and settles nothing, and the next job finds a 
   assert.deepEqual([f.workers[1].posted, f.workers.length], [[2], 2]);
 });
 
+test("a worker that says its memory is spent is replaced, and what it answered still settles", () => {
+  const f = fakeFlight();
+  f.trace(1);
+  f.answer(f.workers[0], 1, { spent: true });
+  assert.deepEqual([f.settled.length, f.workers[0].terminated, f.workers.length], [1, true, 2]);
+});
+
 test("a panicked worker is retired; cancel drops what was asked; a broken worker drops the queue", () => {
   const f = fakeFlight(() => 1);
   f.trace(1);
@@ -1310,6 +1317,12 @@ test("badges sit on the middle-left cell of the first longest straight run", () 
   assert.deepEqual(badgeCell(view, [cell(0, 3), cell(1, 6)]), cell(0, 3));
 });
 
+/** What worker.js answers a layout with. */
+function answerTo(src, edit) {
+  const result = shawline.apply(sheet(src), edit);
+  return result.ok ? { ok: true, text: result.doc.text, tidied: result.tidied } : result;
+}
+
 function studioOn(text) {
   const docs = new Map();
   const views = new Map();
@@ -1338,8 +1351,41 @@ function studioOn(text) {
       if (!docs.has(d.text)) docs.set(d.text, d);
       return d.text;
     },
+    /** Every layout asked for. Its answer comes at once, or when `slow` from `answer()`. */
+    asked: [],
+    slow: false,
+    layout: (src, edit) => {
+      host.asked.push({ src, edit });
+      if (!host.slow) host.answer();
+    },
+    answer: () => {
+      const { src, edit } = host.asked.at(-1);
+      studio.answered(answerTo(src, edit));
+    },
+    /** How many layouts were ended. */
+    ended: 0,
+    stopLayout: () => host.ended++,
+    /** What the reader has done, counted: `press` counts itself. */
+    did: 0,
+    acts: () => host.did,
+    /** The press each button was told to show as under way, or null as it ended. */
+    works: [],
+    workingChanged: () => host.works.push(studio.working),
+    /** What the status line and the note show now; `statuses` and `notes` are all they were told. */
+    line: "",
+    beside: "",
+    notes: [],
+    note: (said) => host.notes.push((host.beside = said)),
+    unsay: (said) => {
+      if (host.line === said) host.line = "";
+      if (host.beside === said) host.beside = "";
+    },
+    timers: fakeTimers(),
     refused: (r, edit, then) => host.refusals.push({ ...r, edit, then }),
-    status: (said, kind) => host.statuses.push([said, kind]),
+    status: (said, kind) => host.statuses.push([(host.line = said), kind]),
+    /** Whether the page's Box tool or a box being moved has the status line. */
+    taken: false,
+    statusTaken: () => host.taken,
     changed: () => {},
     palette: (at, mode, to = null) => host.palettes.push({ at, mode, to }),
     editText: (target) => host.editing.push(target),
@@ -1351,8 +1397,10 @@ function studioOn(text) {
     portNames: shawline.port_names(),
   };
   const studio = new Studio(host);
-  const press = (key, more = {}) =>
-    studio.keydown({ key, repeat: false, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, ...more });
+  const press = (key, more = {}) => {
+    host.did++;
+    return studio.keydown({ key, repeat: false, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, ...more });
+  };
   /** Presses `]` until `found(selection)`, at most once round the sheet. */
   const seek = (found) => {
     for (let i = 0; i < 300; i++) {
@@ -2496,6 +2544,12 @@ test("every wave 3 gesture has a key in the ? overlay", () => {
 // Tidy and Inline: automatic layout (shawline-layout), reached through
 // `apply` as `{ kind: "tidy" }` and `{ kind: "inline", at }`.
 
+const { WORKING_MS } = studioModule;
+const TIDY = { kind: "tidy" };
+const DONE = "Tidied the sheet: the program is unchanged.";
+const WORKING = "Tidying the sheet… Escape stops it.";
+const READY = "Tidy is ready. Press it again to put the new drawing in.";
+const STALE = "Tidy stopped: the sheet changed first.";
 /** A run as a reader sees it: the printed outputs, and the runtime error's code and message without its cell, which a redrawing moves. */
 const runOf = (src) => {
   const r = shawline.run(src);
@@ -2573,36 +2627,330 @@ pendingE3("Make definition then Inline gives back a sheet that runs the same, wi
   }
 });
 
-test("T tidies the sheet as one undo step, formatting included, says so, and Tidy is computed once per revision", () => {
+// The built worker itself, with Node standing in for a worker's globals. Not
+// the last check: its grown memory leaves a garbage collection due, and Node
+// can hang in `process.exit` while one is.
+const posted = [];
+globalThis.onmessage = null;
+globalThis.postMessage = (message) => posted.push(structuredClone(message));
+globalThis.fetch = async (url) => new Response(readFileSync(url), { headers: { "content-type": "application/wasm" } });
+await import(`${assets}/worker.js`);
+
+await testAsync("the built worker runs, traces and lays out, its answers survive postMessage, and past 64 MB it says it is spent", async () => {
+  const ask = async (job) => (await globalThis.onmessage({ data: { src: double, rev: 7, ...job } }), posted.at(-1));
+  assert.deepEqual((await ask({ kind: "run" })).outputs, ["42"]);
+  assert.ok((await ask({ kind: "trace" })).wires.length > 0);
+  const inline = { kind: "inline", at: cell(13, 8) };
+  for (const [src, edit] of [[double, TIDY], [double, inline], [corpus("03-double-ascii.shaw"), TIDY], [corpus("93-arity.shaw"), TIDY]]) {
+    const { ms, ...reply } = await ask({ kind: "layout", src, edit });
+    assert.deepEqual(reply, { kind: "layout", rev: 7, spent: false, answer: structuredClone(answerTo(src, edit)) });
+  }
+  // Already loaded, so `init` gives back the worker's own memory. 1,100 pages are 69 MB.
+  const { memory } = await (await import(`${assets}/pkg/shawline_wasm.js`)).default();
+  memory.grow(1100);
+  const spent = await ask({ kind: "layout", edit: TIDY });
+  assert.deepEqual([spent.spent, spent.answer.ok], [true, true]);
+});
+
+test("T tidies the sheet as one undo step, formatting included, says so, and Tidy is worked out once per text", () => {
   const src = corpus("03-double-ascii.shaw");
   const { studio, host, press } = studioOn(src);
-  const tidies = () => host.sent.filter((e) => e.kind === "tidy").length;
-  assert.equal(tidies(), 0, "nothing is laid out until asked");
-  assert.deepEqual(studio.laidOut({ kind: "tidy" }), { ok: true, text: tidied(src) });
+  assert.equal(host.asked.length, 0, "nothing is laid out until asked");
+  studio.layout(TIDY, (answer) => assert.equal(answer.text, tidied(src)));
   assert.equal(press("t"), true);
-  assert.equal(tidies(), 1, "the ghost's result is the one pressed");
+  assert.equal(host.asked.length, 1, "the ghost's answer is the one pressed");
   assert.deepEqual(host.steps, [tidied(src)], "one undo step, though the sheet wasn't canonical");
-  assert.deepEqual(host.statuses.at(-1), ["Tidied the sheet: the program is unchanged.", "hint"]);
+  assert.deepEqual(host.statuses, [[DONE, "hint"]]);
   assert.deepEqual(runOf(host.current), runOf(src));
   press("T");
   assert.equal(host.steps.length, 1, "a tidy sheet is left as it is");
-  assert.deepEqual(host.statuses.at(-1), ["The sheet is already tidy.", "hint"]);
-  assert.equal(studio.tidy(), "The sheet is already tidy.", "the button says it beside itself too");
-  assert.equal(tidies(), 2, "a new revision is laid out once");
-  press("t");
-  assert.equal(tidies(), 2);
+  assert.deepEqual([host.statuses.at(-1), host.notes], [["The sheet is already tidy.", "hint"], []]);
+  studio.tidy({ beside: true });
+  assert.deepEqual(host.notes, ["The sheet is already tidy."], "the button says it beside itself too");
+  host.timers.wait();
+  assert.deepEqual([host.asked.length, host.sent, host.works], [2, [], []], "the page lays nothing out itself, and a quick answer never says it is at work");
 });
 
-test("T on a sheet with errors writes nothing and says why in the status line", () => {
+test("T on a sheet with errors writes nothing and says why, whatever the reader does meanwhile", () => {
   const { studio, host, press } = studioOn(corpus("93-arity.shaw"));
-  assert.equal(studio.laidOut({ kind: "tidy" }).ok, false, "a refused Tidy has no ghost");
+  host.slow = true;
   press("t");
+  press("]");
+  host.answer();
   assert.equal(host.steps.length, 0);
   const [said, kind] = host.statuses.at(-1);
   assert.equal(kind, "refused");
   assert.match(said, /^This sheet has errors.*Fix the errors first\.$/);
-  assert.equal(host.sent.filter((e) => e.kind === "tidy").length, 1);
-  assert.equal(studio.tidy(), said, "the button says it beside itself too");
+  assert.deepEqual(host.notes, []);
+  studio.tidy({ beside: true });
+  assert.deepEqual([host.notes, host.asked.length], [[said], 1], "the button says it beside itself too");
+});
+
+test("a waiting press says it is at work after half a second, and its drawing goes in when nothing else was done", () => {
+  const { studio, host, press } = studioOn(double);
+  host.slow = true;
+  press("t");
+  press("t");
+  assert.deepEqual([host.asked.length, host.steps, host.statuses, host.works], [1, [], [], []], "the same press asks once");
+  assert.deepEqual([...host.timers.due.values()].map((t) => t.ms), [WORKING_MS]);
+  host.timers.wait();
+  assert.deepEqual(host.works, [JSON.stringify(TIDY)]);
+  assert.deepEqual([host.statuses, host.notes], [[[WORKING, "hint"]], []]);
+  press("]");
+  host.did++;
+  studio.tidy({ beside: true });
+  host.answer();
+  assert.deepEqual([host.steps, host.asked.length, host.ended], [[tidied(double)], 1, 0], "a click after it is the last thing done");
+  assert.deepEqual([host.statuses.at(-1), host.notes, host.works.at(-1)], [[DONE, "hint"], [DONE], null]);
+});
+
+test("a drawing that comes after something else was done isn't written: it is said to be ready, and the next press puts it in", () => {
+  const { studio, host, press } = studioOn(double);
+  host.slow = true;
+  press("t");
+  press("]");
+  const before = host.statuses.length;
+  host.timers.wait();
+  assert.deepEqual([host.statuses.length, host.works], [before, [JSON.stringify(TIDY)]], "the button reads Stop, and nothing said since is replaced");
+  host.answer();
+  assert.deepEqual([host.steps, host.statuses.at(-1), host.notes, host.works.at(-1)], [[], [READY, "hint"], [READY], null]);
+  assert.ok(studio.selection, "and nothing else has changed");
+  press("t");
+  assert.deepEqual([host.steps, host.asked.length, host.line, host.beside], [[tidied(double)], 1, DONE, ""], "and nothing still says it is ready");
+  // A change to the text drops it.
+  host.current = corpus("05-inline.shaw");
+  press("t");
+  press("]");
+  host.answer();
+  assert.equal(host.beside, READY);
+  host.current = double;
+  studio.textChanged();
+  assert.deepEqual([host.line, host.beside], ["", ""]);
+  press("t");
+  assert.deepEqual([host.steps.length, host.asked.length], [1, 3]);
+});
+
+test("words that a press is at work go when it ends in silence, and nothing said since goes with them", () => {
+  for (const [since, left] of [["t", ""], ["]", /^\S+ at /]]) {
+    const { studio, host, press } = studioOn(double);
+    host.slow = true;
+    press("t");
+    host.timers.wait();
+    assert.equal(host.line, WORKING);
+    press(since);
+    // As when another sheet opens.
+    assert.equal(studio.stopLayout(null), true);
+    if (left) assert.match(host.line, left);
+    else assert.equal(host.line, left);
+  }
+});
+
+test("Tidy clicked while a box is drawn, a wire is, or a nudge is held leaves the status line its words", () => {
+  for (const begin of [
+    ({ press }) => press("b"),
+    ({ press, seek }) => (seek((s) => s.kind === "branch"), press("w")),
+    ({ press, seek }) => (seek((s) => s.kind === "box"), press("ArrowRight")),
+  ]) {
+    const on = studioOn(double);
+    const { studio, host } = on;
+    host.slow = true;
+    begin(on);
+    assert.ok(studio.sketch ?? studio.wiring ?? studio.held);
+    const { line } = host;
+    studio.tidy({ beside: true });
+    host.timers.wait();
+    assert.deepEqual([host.line, host.works], [line, [JSON.stringify(TIDY)]], "its button reads Stop all the same");
+    studio.stopLayout(null);
+    assert.equal(host.line, line);
+  }
+});
+
+test("a mode keeps the status line when a drawing is ready, and the note says so", () => {
+  const box = (s) => s.kind === "box" && s.box.kind === "node";
+  for (const [what, begin, said] of [
+    ["wiring", ({ studio, press, seek }) => (seek((s) => s.kind === "branch"), press("w"), studio.wiring), /^Wiring/],
+    ["a box from the cursor", ({ studio, press }) => (press("b"), studio.sketch), /^Drawing a box/],
+    ["the page's Box tool", ({ host }) => (host.did++, host.status("Box tool: …", "hint"), (host.taken = true)), /^Box tool/],
+    ["a name field, which leaves it free", ({ studio, press, seek }) => (seek(box), press("m"), studio.extraction), /^Tidy is ready/],
+  ]) {
+    const on = studioOn(double);
+    on.host.slow = true;
+    on.studio.tidy();
+    assert.ok(begin(on), what);
+    on.host.answer();
+    assert.deepEqual([on.host.steps, on.host.notes], [[], [READY]], what);
+    assert.match(on.host.statuses.at(-1)[0], said, what);
+  }
+});
+
+test("a drawing that comes under a held nudge isn't said to be ready, but is kept for the text it was made on", () => {
+  const { studio, host, press, seek } = studioOn(double);
+  host.slow = true;
+  press("t");
+  seek((s) => s.kind === "box" && s.box.kind === "node");
+  press("ArrowRight");
+  assert.notEqual(studio.held.text, double);
+  host.answer();
+  assert.deepEqual([host.steps, host.line, host.notes], [[], STALE, [STALE]]);
+  studio.drop();
+  press("t");
+  assert.deepEqual([host.steps, host.asked.length], [[tidied(double)], 1]);
+});
+
+test("a late answer leaves the selection, a mode and a held nudge as an early one does", () => {
+  const seen = (slow, src, begin) => {
+    const on = studioOn(src);
+    begin(on);
+    on.host.slow = slow;
+    on.host.did++;
+    on.studio.tidy({ beside: true });
+    if (slow) on.host.answer();
+    const { selection, cursor, wiring, sketch, extraction, held } = on.studio;
+    return { selection: selection && studioModule.anchorOf(selection), cursor, modes: [wiring, sketch, extraction, held].map(Boolean), steps: on.host.steps, said: on.host.statuses.at(-1) };
+  };
+  const steps = (n) => ({ press }) => Array.from({ length: n }, () => press("]"));
+  // The first of 03-double's parts that Tidy leaves selected.
+  const n = Array.from({ length: 40 }, (_, i) => i + 1).find((n) => seen(false, double, steps(n)).selection);
+  assert.ok(n, "some part stays selected");
+  assert.equal(seen(false, corpus("03-double-ascii.shaw"), steps(n)).selection, null, "on a sheet that wasn't canonical nothing is followed");
+  for (const begin of [
+    steps(n),
+    ({ press, seek }) => (seek((s) => s.kind === "branch"), press("w")),
+    ({ press, seek }) => (seek((s) => s.kind === "box" && s.box.kind === "node"), press("m")),
+    ({ press, seek }) => (seek((s) => s.kind === "box"), press("ArrowRight")),
+  ]) assert.deepEqual(seen(true, double, begin), seen(false, double, begin));
+});
+
+test("Escape ends a waiting press before it clears the selection, and says so", () => {
+  const { studio, host, press } = studioOn(double);
+  host.slow = true;
+  press("]");
+  press("t");
+  press("Escape");
+  host.timers.wait();
+  assert.deepEqual([host.ended, host.statuses.length, host.statuses[1], host.notes, host.works], [1, 2, ["Tidy stopped. The sheet is as it was.", "hint"], [], []]);
+  assert.ok(studio.selection);
+  press("Escape");
+  assert.deepEqual([studio.selection, host.ended], [null, 1]);
+  studio.tidy({ beside: true });
+  studio.stopLayout();
+  assert.deepEqual(host.notes, ["Tidy stopped. The sheet is as it was."], "the button's Stop says it beside itself too");
+});
+
+test("a changed sheet ends a waiting press, which says so beside the button too, and a hover's layout, which doesn't", () => {
+  const { studio, host, press } = studioOn(double);
+  host.slow = true;
+  press("t");
+  studio.textChanged();
+  assert.deepEqual([host.ended, host.statuses, host.notes, studio.pressed], [1, [[STALE, "hint"]], [STALE], null]);
+  studio.layout(TIDY, () => assert.fail("ended"));
+  studio.textChanged();
+  assert.deepEqual([host.ended, host.statuses.length], [2, 1]);
+  assert.equal(studio.stopLayout(), false);
+  assert.equal(host.ended, 2, "nothing to end");
+  // Should the page ever not end it, the newer text still stands.
+  press("t");
+  host.current = `${double}\n`;
+  host.answer();
+  assert.deepEqual([host.steps, host.statuses.map(([said]) => said)], [[], [STALE, STALE]]);
+});
+
+test("N after T ends Tidy in silence and lands only Inline, of the call it was pressed on; with no call T waits on", () => {
+  for (const kept of [false, true]) {
+    const { studio, host, press, seek } = studioOn(double);
+    if (kept) studio.layout({ kind: "inline", at: cell(13, 8) }, () => {});
+    host.slow = true;
+    press("t");
+    press("n");
+    assert.equal(host.ended, 0);
+    seek((s) => s.kind === "box" && s.box.word?.content === "𐑛𐑳𐑚𐑩𐑤");
+    press("n");
+    assert.deepEqual([host.asked.length, host.ended], [2, 1]);
+    if (!kept) host.answer();
+    assert.deepEqual(host.steps, [inlined(double, cell(13, 8))]);
+    assert.ok(!host.statuses.some(([words]) => words.startsWith("Tidy")));
+  }
+});
+
+test("a sheet already tidy is said at once, even with a nudge held", () => {
+  const { studio, host, press, seek } = studioOn(tidied(double));
+  host.slow = true;
+  press("t");
+  seek((s) => s.kind === "box");
+  press("ArrowRight");
+  assert.notEqual(studio.held.text, host.current, "a nudge is held");
+  host.answer();
+  assert.deepEqual([host.statuses.at(-1)[0], host.steps], ["The sheet is already tidy.", []]);
+});
+
+test("no answer (a time limit, a crash) is said, writes nothing, and isn't kept", () => {
+  const { studio, host, press } = studioOn(double);
+  host.slow = true;
+  press("t");
+  studio.answered({ failed: "took too long" });
+  assert.deepEqual([host.steps, host.statuses], [[], [["Tidy took too long", "refused"]]]);
+  press("t");
+  assert.equal(host.asked.length, 2);
+  studio.stopLayout(null);
+  studio.layout(TIDY, () => assert.fail("no answer"));
+  studio.answered({ failed: "took too long" });
+  assert.equal(host.statuses.length, 1, "another sheet ends one in silence, and a hover says nothing");
+});
+
+test("an Inline that is ready names its call, since the button may be another's by then, and doing what it says puts that one in", () => {
+  const src = tidied(corpus("11-even-odd.shaw"));
+  const { studio, host, press } = studioOn(src);
+  host.slow = true;
+  const calls = () => {
+    for (let i = 0; i < 300 && !studio.callOf(); i++) press("]");
+    return studio.callOf();
+  };
+  const first = calls();
+  const { selection } = studio;
+  press("n");
+  press("]");
+  assert.notDeepEqual(calls(), first, "another call is selected");
+  host.answer();
+  const ready = `Inline is ready. Select the same call of ·${first.name} and press Inline again to put the new drawing in.`;
+  assert.deepEqual([host.line, host.beside, host.steps], [ready, ready, []]);
+  studio.select(selection);
+  studio.inline();
+  assert.deepEqual([host.steps, host.asked.length, host.beside], [[inlined(src, first.at)], 1, ""]);
+});
+
+test("a press that takes over a hover's layout still takes back what the last press said", () => {
+  const { studio, host, press, seek } = studioOn(double);
+  host.slow = true;
+  press("t");
+  seek((s) => s.kind === "box" && s.box.word?.content === "𐑛𐑳𐑚𐑩𐑤");
+  host.answer();
+  assert.equal(host.beside, READY);
+  studio.layout({ kind: "inline", at: cell(13, 8) }, () => {});
+  press("n");
+  host.timers.wait();
+  assert.deepEqual([host.line, host.beside, host.asked.length], ["Inlining ·𐑛𐑳𐑚𐑩𐑤… Escape stops it.", "", 2]);
+});
+
+test("a refused Inline goes to the cell it names, with nothing to make room for", () => {
+  const { studio, host, press, seek } = studioOn(double);
+  seek((s) => s.kind === "box" && s.box.word?.content === "𐑛𐑳𐑚𐑩𐑤");
+  host.slow = true;
+  press("n");
+  studio.answered({ ok: false, kind: "unsupported", row: 13, col: 8, reason: "too large" });
+  assert.deepEqual(host.refusals.map(({ row, col, edit }) => [row, col, edit]), [[13, 8, null]]);
+  assert.deepEqual(host.steps, []);
+});
+
+test("a redrawn sheet's map finds nothing and moves no cell, so it needn't leave the worker", () => {
+  // If this fails, the page must carry the map: REDRAWN in studio.js.
+  for (const [src, edit] of [[double, TIDY], [double, { kind: "inline", at: cell(13, 8) }], [corpus("05-inline.shaw"), TIDY]]) {
+    const { map } = shawline.apply(sheet(src), edit);
+    const from = sheet(src);
+    assert.ok(from.boxes().every((b) => map.map_box(b.top, b.left) === undefined));
+    assert.ok(from.texts().every((t) => map.map_text(t.row, t.col) === undefined));
+    assert.ok(from.wires().every((w) => map.map_wire(w.wire) === undefined));
+    assert.ok(from.texts().every((t) => sameCell(map.map_cell(t.row, t.col), t)));
+  }
 });
 
 test("N inlines a selected call of a definition, as the inspector's Inline does, and says the definition went", () => {
@@ -2632,6 +2980,39 @@ test("an inline node calling a definition is a call N takes, and the definition 
   assert.deepEqual(runOf(host.current), runOf(src));
   assert.deepEqual(sheet(host.current).definition_names(), ["𐑥𐑱𐑯", "𐑛𐑳𐑚𐑩𐑤"]);
   assert.deepEqual(host.statuses.at(-1), ["Inlined ·𐑛𐑳𐑚𐑩𐑤: its body runs where the call was.", "hint"]);
+});
+
+test("a Tidy or Inline ghost is drawn when its answer comes, unless the button was left", () => {
+  const { studio, host, press } = studioOn(double);
+  const drawn = [];
+  const ghost = new Ghost({ show: (text) => drawn.push(text), hide: () => {}, timers: host.timers });
+  const hover = (edit) => (ghost.enter((done) => studio.layout(edit, done)), host.timers.wait());
+  const inline = { kind: "inline", at: cell(13, 8) };
+  host.slow = true;
+  hover(inline);
+  ghost.leave();
+  hover(inline);
+  assert.deepEqual([host.asked.length, host.ended], [1, 0], "left and entered again, as a click does, the same layout goes on");
+  host.answer();
+  assert.deepEqual(drawn, [inlined(double, cell(13, 8))]);
+  ghost.leave();
+  hover(inline);
+  assert.deepEqual([drawn.length, host.asked.length], [2, 1], "a kept answer is drawn again, and not asked for");
+  hover(TIDY);
+  hover({ kind: "inline", at: cell(5, 12) });
+  assert.deepEqual([host.asked.length, host.ended], [3, 1], "the other button's hover ends it");
+  host.answer();
+  hover(TIDY);
+  ghost.leave();
+  host.answer();
+  assert.equal(drawn.length, 2, "refused, or left before its answer, nothing is drawn");
+  host.current = corpus("05-inline.shaw");
+  hover(TIDY);
+  press("t");
+  hover(inline);
+  assert.deepEqual([host.asked.length, host.ended], [5, 1], "a press takes over a hover's layout, and no hover takes a press's place");
+  host.answer();
+  assert.deepEqual([drawn.length, host.steps.length], [2, 1]);
 });
 
 test("T and N are in the ? overlay", () => {
