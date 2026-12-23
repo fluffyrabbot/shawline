@@ -177,7 +177,7 @@ fn lay(defs: &[model::Def], comments: &[Comment], program: &shawline_ir::ir::Pro
             Ok(text) => match check(&text, program) {
                 Ok(()) => return Ok(text),
                 Err(why) => {
-                    if std::env::var_os("SHAWLINE_LAYOUT_DEV").is_some() {
+                    if std::env::var_os("SHAWLINE_LAYOUT_DEBUG").is_some() {
                         eprintln!("-- failed ({why}):\n{text}");
                     }
                     last = why;
@@ -203,10 +203,6 @@ pub(crate) fn check(text: &str, program: &shawline_ir::ir::Program) -> Result<()
         return Err("not canonical".to_owned());
     }
     let drawn = doc.program().ok_or("no program")?;
-    if std::env::var_os("SHAWLINE_LAYOUT_DEV").is_some() {
-        let _ = (program, drawn);
-        return Ok(());
-    }
     equiv::same_program(program, drawn)
 }
 
