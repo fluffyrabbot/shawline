@@ -647,6 +647,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "shawline-layout"
+version = "0.0.1"
+dependencies = [
+ "shawline-doc",
+ "shawline-grid",
+ "shawline-ir",
+ "shawline-shape",
+ "shawline-syntax",
+ "shawline-vm",
+]
+
+[[package]]
 name = "shawline-lsp"
 version = "0.0.1"
 dependencies = [

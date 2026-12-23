@@ -1,0 +1,19 @@
+[package]
+name = "shawline-layout"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+shawline-grid.workspace = true
+shawline-shape.workspace = true
+shawline-syntax.workspace = true
+shawline-ir.workspace = true
+shawline-vm.workspace = true
+shawline-doc.workspace = true
+
+[lints]
+workspace = true

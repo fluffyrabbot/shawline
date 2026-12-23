@@ -24,6 +24,7 @@ shawline-font = { path = "crates/shawline-font" }
 shawline-doc = { path = "crates/shawline-doc" }
 shawline-edit = { path = "crates/shawline-edit" }
 shawline-share = { path = "crates/shawline-share" }
+shawline-layout = { path = "crates/shawline-layout" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
