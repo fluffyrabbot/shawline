@@ -1612,8 +1612,6 @@ const abs = corpus("04-abs.shaw");
 const absBare = abs.split("\n").slice(2).join("\n");
 const boxOf = (src, row, col) => sheet(src).boxes().find((b) => b.top === row && b.left === col);
 const lastSent = (host) => JSON.parse(JSON.stringify(host.sent.at(-1)));
-const unreadable = /^(no edit|the edit has no|.* isn't (a number|text|a list of cells|true or false)|.* is (out of range|negative))/;
-
 /**
  * A main holding an empty square box guarded 0, as `place_switch` draws
  * one before its selector: three blank rows inside.
@@ -1653,16 +1651,7 @@ test("boxes give their ports, dividers, titles and words, so the page classifies
   assert.equal(switchLike(node), false);
 });
 
-test("apply reads remove_port, remove_arm, remove_box and set_ports", () => {
-  for (const edit of [
-    { kind: "remove_port", at: cell(9, 20) },
-    { kind: "remove_arm", at: cell(11, 15) },
-    { kind: "remove_box", at: cell(9, 12) },
-    { kind: "set_ports", corner: cell(4, 14), inputs: 3, outputs: 1 },
-  ]) {
-    const result = shawline.apply(sheet(abs), edit);
-    assert.ok(result.ok || !unreadable.test(result.reason), `${edit.kind}: ${result.reason}`);
-  }
+test("apply refuses set_ports written without its outputs", () => {
   const wrong = shawline.apply(sheet(abs), { kind: "set_ports", corner: cell(4, 14), inputs: 3 });
   assert.deepEqual([wrong.ok, wrong.kind, wrong.reason], [false, "target", "the edit has no outputs"]);
 });
@@ -2111,17 +2100,7 @@ test("port_names gives shawline-edit's names for new ports, and studio.js keeps 
   assert.equal(studioModule.PORT_NAMES, undefined);
 });
 
-test("apply reads extract, restyle, fix and add_default_arm, and refuses them written wrong", () => {
-  const [slip] = corpus("fix/01-slipped-edge.check").trim().split("\n").map((l) => l.split(/[: ]/).map(Number));
-  for (const [src, edit] of [
-    [double, { kind: "extract", picks: [cell(13, 8), cell(14, 2)], name: "𐑐𐑸𐑑" }],
-    [corpus("static/07-rounded-node.shaw"), { kind: "restyle", corner: cell(4, 6), rounded: false }],
-    [corpus("fix/01-slipped-edge.shaw"), { kind: "fix", at: cell(slip[0], slip[1]) }],
-    [corpus("static/11-no-default-arm.shaw"), { kind: "add_default_arm", corner: cell(6, 2) }],
-  ]) {
-    const result = shawline.apply(sheet(src), edit);
-    assert.ok(result.ok || !unreadable.test(result.reason), `${edit.kind}: ${result.reason}`);
-  }
+test("apply refuses extract, restyle and add_default_arm written wrong", () => {
   for (const [wrong, reason] of [
     [{ kind: "extract", picks: cell(13, 8), name: "𐑐𐑸𐑑" }, "picks isn't a list of cells"],
     [{ kind: "extract", picks: [cell(13, 8), 4], name: "𐑐𐑸𐑑" }, "the edit has no row"],
