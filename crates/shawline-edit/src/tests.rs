@@ -699,6 +699,10 @@ fn a_move_far_past_the_sheet_is_refused_before_the_sheet_grows() {
     }
     let before = move_box(DOUBLE, Pos::new(2, 0), -3, 0).unwrap_err();
     assert!(before.reason.contains("edge"), "{before:?}");
+    // The box has room to go left, but its output's name doesn't.
+    let named = "\n  ┌───┐\n𐑩 ◀   │\n  │   │\n  └───┘\n";
+    let name = move_box(named, Pos::new(1, 2), 0, -1).unwrap_err();
+    assert_eq!((name.kind, name.at), (RefusalKind::Blocked(Blockage::Edge), Pos::new(1, 2)));
 }
 
 #[test]

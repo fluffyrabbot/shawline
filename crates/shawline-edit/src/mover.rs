@@ -301,11 +301,14 @@ impl<'a> Mover<'a> {
         let at = Pos::new(rect.top, rect.left);
         let refuse = |kind, reason: &str| Refusal::new(at, kind, reason);
         let shifted = |p: Pos| add(p, dr, dc);
+        let at_edge = || {
+            let why = "the box is at the edge of the sheet; it can't go further this way";
+            refuse(RefusalKind::Blocked(Blockage::Edge), why)
+        };
         let (Some(tl), Some(br)) =
             (shifted(Pos::new(rect.top, rect.left)), shifted(Pos::new(rect.bottom, rect.right)))
         else {
-            let why = "the box is at the edge of the sheet; it can't go further this way";
-            return Err(refuse(RefusalKind::Blocked(Blockage::Edge), why));
+            return Err(at_edge());
         };
         let new_rect = Rect { top: tl.row, left: tl.col, bottom: br.row, right: br.col };
 
@@ -434,7 +437,8 @@ impl<'a> Mover<'a> {
         }
         let mut footprint = HashSet::new();
         for &(p, ch) in &lifted {
-            let q = shifted(p).expect("inside the moved rectangle");
+            // A name after an arrowhead on the left can pass the edge first.
+            let q = shifted(p).ok_or_else(at_edge)?;
             let there = work.ch(q);
             if there != ' ' {
                 let what = if diagram.text_at(q).is_some() {
