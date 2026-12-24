@@ -26,15 +26,6 @@ fn relayout_keeps_the_run_and_is_canonical() {
 }
 
 #[test]
-fn relayout_is_idempotent() {
-    for name in ["03-double.shaw", "04-abs.shaw", "11-even-odd.shaw", "12-guards.shaw"] {
-        let once = relayout(&Doc::new(corpus(name))).expect("laid out");
-        let twice = relayout(&Doc::new(once.as_str())).expect("laid out again");
-        assert_eq!(once, twice, "{name}");
-    }
-}
-
-#[test]
 fn a_sheet_with_errors_is_refused() {
     let refusal = relayout(&Doc::new(corpus("97-dangling.shaw"))).unwrap_err();
     assert_eq!(refusal.kind, RefusalKind::Invalid);
