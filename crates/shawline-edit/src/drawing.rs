@@ -201,7 +201,7 @@ pub(crate) fn place_definition(doc: &Doc, rect: Rect, name: &str) -> Result<Edit
 // Switches.
 
 /// The innermost box whose interior holds all of `rect`.
-fn holder(diagram: &Diagram, rect: Rect) -> Option<usize> {
+pub(crate) fn holder(diagram: &Diagram, rect: Rect) -> Option<usize> {
     (0..diagram.boxes.len())
         .filter(|&i| diagram.boxes[i].rect.encloses(&rect))
         .min_by_key(|&i| diagram.boxes[i].rect.area())
@@ -209,7 +209,7 @@ fn holder(diagram: &Diagram, rect: Rect) -> Option<usize> {
 
 /// Why box `rect` can't go in its holder, if it can't: it sticks out,
 /// lands in a node, crosses a divider or overlaps another box.
-fn room_for(model: &Model, rect: Rect, what: &str, at: Pos) -> Result<usize, Refusal> {
+pub(crate) fn room_for(model: &Model, rect: Rect, what: &str, at: Pos) -> Result<usize, Refusal> {
     let refuse = |kind, why: String| Refusal::new(at, kind, why);
     let diagram = model.diagram;
     let Some(holder) = holder(diagram, rect) else {
@@ -239,7 +239,7 @@ fn room_for(model: &Model, rect: Rect, what: &str, at: Pos) -> Result<usize, Ref
 }
 
 /// Whether every cell of `rect` is blank in `grid`.
-fn blank(grid: &Grid, rect: Rect) -> bool {
+pub(crate) fn blank(grid: &Grid, rect: Rect) -> bool {
     (rect.top..=rect.bottom).all(|row| (rect.left..=rect.right).all(|col| grid.get(Pos::new(row, col)) == ' '))
 }
 

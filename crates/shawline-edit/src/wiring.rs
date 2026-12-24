@@ -26,6 +26,7 @@ use shawline_vm::bytecode::Prim;
 
 use crate::canon::{Sheets, tidy};
 use crate::clearing::Cut;
+use crate::drawing::{blank, holder, room_for};
 use crate::BoxKind;
 use crate::model::{Model, Sink, Source, Term, no_sink, no_source};
 use shawline_route::{BEND, BUDGET, CLEARANCE, Cell, Found, LATE, Miss, Start, TEE, TEE_AT, Terrain, toward};
@@ -33,7 +34,7 @@ use crate::sheet::{Canvas, glyph, keep_clear};
 use crate::{Blockage, Candidate, Placed, Refusal, RefusalKind, refusal_kind};
 
 /// The most ports `place_node` draws on one side.
-const MAX_PORTS: u16 = 16;
+pub(crate) const MAX_PORTS: u16 = 16;
 
 /// A refusal about the canonical sheet, pointed at the caller's cell `at`.
 pub(crate) fn here(at: Pos) -> impl Fn(Refusal) -> Refusal {
@@ -332,6 +333,47 @@ pub(crate) fn node_rect(corner: Pos, word: &str, inputs: u16, outputs: u16) -> R
     }
 }
 
+/// The cells of a canonical node box for `word` in `rect`, with `inputs`
+/// arrowheads on its left and `outputs` tees on its right.
+pub(crate) fn node_cells(rect: Rect, word: &str, inputs: u16, outputs: u16) -> Vec<(Pos, char)> {
+    let width = rect.right - rect.left;
+    let mut cells = Vec::new();
+    for (i, row) in (rect.top..=rect.bottom).enumerate() {
+        let line: String = if row == rect.top {
+            format!("┌{}┐", "─".repeat(width - 1))
+        } else if row == rect.bottom {
+            format!("└{}┘", "─".repeat(width - 1))
+        } else {
+            let port = i - 1;
+            let left = if port < usize::from(inputs) { '▶' } else { '│' };
+            let right = if port < usize::from(outputs) { '├' } else { '│' };
+            let inside = if port == 0 { format!(" {word} ") } else { " ".repeat(width - 1) };
+            format!("{left}{inside}{right}")
+        };
+        cells.extend(line.chars().enumerate().map(|(k, ch)| (Pos::new(row, rect.left + k), ch)));
+    }
+    cells
+}
+
+/// The ports of that box in order, each at its cell. The first input
+/// points at the word, text `word`, and the others across the box.
+pub(crate) fn node_ports(rect: Rect, inputs: u16, outputs: u16, word: usize) -> Vec<(Pos, PortPart)> {
+    let row = |k: usize| rect.top + 1 + k;
+    let mut ports = Vec::new();
+    for k in 0..usize::from(inputs.max(outputs)) {
+        if k < usize::from(inputs) {
+            let meets = if k == 0 { Across::Text(word) } else { Across::Stroke };
+            let part = PortPart { side: Dir::W, kind: PortKind::Arrow, dir: Dir::E, meets };
+            ports.push((Pos::new(row(k), rect.left), part));
+        }
+        if k < usize::from(outputs) {
+            let part = PortPart { side: Dir::E, kind: PortKind::Tee, dir: Dir::E, meets: Across::Nothing };
+            ports.push((Pos::new(row(k), rect.right), part));
+        }
+    }
+    ports
+}
+
 pub(crate) fn place_node(
     doc: &Doc,
     corner: Pos,
@@ -355,96 +397,30 @@ pub(crate) fn place_node(
     let (grid, diagram) = sheets.canon();
     let model = Model::new(grid, diagram);
     let rect = node_rect(at, word, inputs, outputs);
-
-    // The innermost box whose interior holds the whole node.
-    let holder = (0..diagram.boxes.len())
-        .filter(|&i| {
-            let r = diagram.boxes[i].rect;
-            r.top < rect.top && r.left < rect.left && rect.bottom < r.bottom && rect.right < r.right
-        })
-        .min_by_key(|&i| diagram.boxes[i].rect.area());
-    // The corner is in a box, so the node reaches past a definition's
-    // border.
-    let Some(holder) = holder else {
-        let why = "the node would stick out of its definition; try a spot further in";
-        return Err(refuse(RefusalKind::Blocked(Blockage::NoRoom), why));
-    };
-    match model.kind(holder) {
-        BoxKind::Node => {
-            return Err(refuse(RefusalKind::Target, "a node can't go inside another node"));
-        }
-        BoxKind::Switch => {
-            let dividers = &diagram.boxes[holder].dividers;
-            if dividers.iter().any(|d| (rect.top..=rect.bottom).contains(&d.row)) {
-                let why = "the node would cross from one arm of the switch into another; try a spot inside one arm";
-                return Err(refuse(RefusalKind::Blocked(Blockage::NoRoom), why));
-            }
-        }
-        BoxKind::Definition => {}
+    if holder(diagram, rect).is_some_and(|h| model.kind(h) == BoxKind::Node) {
+        return Err(refuse(RefusalKind::Target, "a node can't go inside another node"));
     }
-    if diagram.boxes.iter().any(|b| b.rect.intersects(&rect)
-        && !b.rect.encloses(&rect)
-        && b.rect != diagram.boxes[holder].rect)
-    {
-        let why = "the node would overlap another box; find a clear spot";
-        return Err(refuse(RefusalKind::Blocked(Blockage::NoRoom), why));
-    }
+    let holder = room_for(&model, rect, "node", corner)?;
     // Clear in the text the caller sees as well as in the canonical one,
     // where formatting may have moved text or wire out of the way.
-    let shown = node_rect(corner, word, inputs, outputs);
-    for (sheet, r) in [(grid, rect), (sheets.given().0, shown)] {
-        for row in r.top..=r.bottom {
-            for col in r.left..=r.right {
-                if sheet.get(Pos::new(row, col)) != ' ' {
-                    let why = "the node would land on something; find a clear spot";
-                    return Err(refuse(RefusalKind::Blocked(Blockage::NoRoom), why));
-                }
-            }
-        }
+    if !blank(grid, rect) || !blank(sheets.given().0, node_rect(corner, word, inputs, outputs)) {
+        return Err(refuse(RefusalKind::Blocked(Blockage::NoRoom), "the node would land on something; find a clear spot"));
     }
 
     let mut canvas = Canvas::new(grid);
-    let width = rect.right - rect.left;
-    for (i, row) in (rect.top..=rect.bottom).enumerate() {
-        let line: String = if row == rect.top {
-            format!("┌{}┐", "─".repeat(width - 1))
-        } else if row == rect.bottom {
-            format!("└{}┘", "─".repeat(width - 1))
-        } else {
-            let port = i - 1;
-            let left = if port < inputs as usize { '▶' } else { '│' };
-            let right = if port < outputs as usize { '├' } else { '│' };
-            let inside =
-                if port == 0 { format!(" {word} ") } else { " ".repeat(width - 1) };
-            format!("{left}{inside}{right}")
-        };
-        for (k, ch) in line.chars().enumerate() {
-            canvas.set(Pos::new(row, rect.left + k), ch);
-        }
-    }
-
-    // The check below holds the box to exactly these cells, so they name
-    // its ports in the result too.
-    let row = |k: usize| rect.top + 1 + k;
-    let arrows: Vec<Pos> = (0..inputs as usize).map(|k| Pos::new(row(k), rect.left)).collect();
-    let tees: Vec<Pos> = (0..outputs as usize).map(|k| Pos::new(row(k), rect.right)).collect();
+    node_cells(rect, word, inputs, outputs).into_iter().for_each(|(p, ch)| canvas.set(p, ch));
     // The new box and its word take their places in row-major order.
     let corner_of = |r: Rect| (r.top, r.left);
     let index = diagram.boxes.iter().filter(|b| corner_of(b.rect) < corner_of(rect)).count();
     let word_at = Pos::new(rect.top + 1, rect.left + 2);
     let text = diagram.texts.iter().filter(|t| t.pos < word_at).count();
-    let mut ports = Vec::new();
-    for k in 0..usize::from(inputs.max(outputs)) {
-        if k < usize::from(inputs) {
-            // The first input points at the word, the others across the box.
-            let meets = if k == 0 { Across::Text(text) } else { Across::Stroke };
-            ports.push(PortPart { side: Dir::W, kind: PortKind::Arrow, dir: Dir::E, meets });
-        }
-        if k < usize::from(outputs) {
-            let meets = Across::Nothing;
-            ports.push(PortPart { side: Dir::E, kind: PortKind::Tee, dir: Dir::E, meets });
-        }
-    }
+    // The check below holds the box to exactly these cells, so they name
+    // its ports in the result too.
+    let (ports, parts): (Vec<Pos>, Vec<PortPart>) = node_ports(rect, inputs, outputs, text).into_iter().unzip();
+    let side = |part: PortKind| -> Vec<Pos> {
+        ports.iter().zip(&parts).filter(|(_, q)| q.kind == part).map(|(&p, _)| p).collect()
+    };
+    let (arrows, tees) = (side(PortKind::Arrow), side(PortKind::Tee));
     let named = TextPart {
         kind: TextKind::Word,
         content: word.to_owned(),
@@ -460,7 +436,7 @@ pub(crate) fn place_node(
             titled: false,
             slips: 0,
             parent: map.boxes[holder],
-            ports,
+            ports: parts,
             dividers: Vec::new(),
         };
         // A stray move leaves fewer, and the comparison fails on that.

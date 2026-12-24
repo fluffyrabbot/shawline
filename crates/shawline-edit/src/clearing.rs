@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use shawline_doc::Doc;
 use shawline_grid::{Dir, Grid, Pos, Rect};
-use shawline_shape::structure::{Across, Mapping, PortPart, Routing, Structure};
+use shawline_shape::structure::{Mapping, Routing, Structure};
 use shawline_shape::{Diagram, EndKind, PortKind, TextKind};
 
 use crate::canon::Sheets;
@@ -20,11 +20,8 @@ use crate::drawing::{is_word, items, renumber, settle};
 use crate::mapped::{self, Read};
 use crate::model::{Model, Sink, Term};
 use crate::sheet::Canvas;
-use crate::wiring::{cut_branch, cut_end, erase_wire, node_rect, read};
+use crate::wiring::{MAX_PORTS, cut_branch, cut_end, erase_wire, node_cells, node_ports, node_rect, read};
 use crate::{BoxKind, Edited, Refusal, RefusalKind};
-
-/// The most ports a node box holds on one side, as `place_node` draws.
-const MAX_PORTS: u16 = 16;
 
 /// One wire cut, named by what it meets, so it names the same wire on
 /// each sheet a cut before it leaves.
@@ -546,18 +543,7 @@ impl Rebox {
         for &(p, k) in &self.outputs {
             moves.insert(p, Pos::new(row(k), new_rect.right));
         }
-        let mut new_ports: Vec<(Pos, PortPart)> = Vec::new();
-        for k in 0..usize::from(inputs.max(outputs)) {
-            if k < usize::from(inputs) {
-                let meets = if k == 0 { Across::Text(t) } else { Across::Stroke };
-                let part = PortPart { side: Dir::W, kind: PortKind::Arrow, dir: Dir::E, meets };
-                new_ports.push((Pos::new(row(k), new_rect.left), part));
-            }
-            if k < usize::from(outputs) {
-                let part = PortPart { side: Dir::E, kind: PortKind::Tee, dir: Dir::E, meets: Across::Nothing };
-                new_ports.push((Pos::new(row(k), new_rect.right), part));
-            }
-        }
+        let new_ports = node_ports(new_rect, inputs, outputs, t);
         // Each kept port's index among the old ports, to its index among
         // the new.
         let index: HashMap<usize, usize> = shape
@@ -576,23 +562,7 @@ impl Rebox {
             expected.texts[t].kind = TextKind::Word;
         }
 
-        // The box as `place_node` draws it.
-        let width = new_rect.right - new_rect.left;
-        let mut cells: Vec<(Pos, char)> = Vec::new();
-        for (i, r) in (new_rect.top..=new_rect.bottom).enumerate() {
-            let line: String = if r == new_rect.top {
-                format!("┌{}┐", "─".repeat(width - 1))
-            } else if r == new_rect.bottom {
-                format!("└{}┘", "─".repeat(width - 1))
-            } else {
-                let k = i - 1;
-                let left = if k < usize::from(inputs) { '▶' } else { '│' };
-                let right = if k < usize::from(outputs) { '├' } else { '│' };
-                let inside = if k == 0 { format!(" {word} ") } else { " ".repeat(width - 1) };
-                format!("{left}{inside}{right}")
-            };
-            cells.extend(line.chars().enumerate().map(|(c, ch)| (Pos::new(r, new_rect.left + c), ch)));
-        }
+        let cells = node_cells(new_rect, &word, inputs, outputs);
         let text = crate::mover::reshape(cut_grid, cut_diagram, b, new_rect, &cells, &moves)
             .map_err(|r| Refusal { at, ..r })?;
 
