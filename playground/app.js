@@ -1073,13 +1073,18 @@ function showStatus(text = "", kind = "") {
   statusLine.className = kind ? `drawing-status ${kind}` : "drawing-status";
 }
 
+/** Puts `ghost` on the drawing in place of the drag's last one; `null` takes it away. */
+function setGhost(ghost) {
+  drag.ghost?.remove();
+  drag.ghost = ghost;
+  if (ghost) drawing.querySelector("svg")?.append(ghost);
+}
+
 function showGhost() {
   const { box, dr, dc } = drag;
-  drag.ghost?.remove();
   const at = { top: box.top + dr, left: box.left + dc, bottom: box.bottom + dr, right: box.right + dc };
   const blocked = drag.verdict ? " refused" : "";
-  drag.ghost = (dr || dc) && at.top >= 0 && at.left >= 0 ? svgRect(`ghost${blocked}`, at) : null;
-  if (drag.ghost) drawing.querySelector("svg")?.append(drag.ghost);
+  setGhost((dr || dc) && at.top >= 0 && at.left >= 0 ? svgRect(`ghost${blocked}`, at) : null);
 }
 
 /**
@@ -1351,13 +1356,10 @@ drawing.addEventListener("pointerdown", (e) => {
  * move: the ghost tinted and the reason said while it would be refused.
  */
 function showRect() {
-  drag.ghost?.remove();
-  drag.ghost = null;
   const rect = boxTool.rect;
-  if (!rect) return;
+  if (!rect) return setGhost(null);
   const { verdict } = boxTool.drag;
-  drag.ghost = svgRect(`ghost${verdict ? " refused" : ""}`, rect);
-  drawing.querySelector("svg")?.append(drag.ghost);
+  setGhost(svgRect(`ghost${verdict ? " refused" : ""}`, rect));
   showStatus(verdict?.reason ?? "", verdict ? "refused" : "");
 }
 
@@ -1367,13 +1369,11 @@ const partShape = (className, part) =>
 
 /** The rectangle a marquee drag sweeps, with the parts it would select outlined. */
 function showMarquee() {
-  drag.ghost?.remove();
-  drag.ghost = null;
   const rect = marquee.rect;
-  if (!rect) return;
-  drag.ghost = svgEl("g", "marquee");
-  drag.ghost.append(svgRect("sweep", rect), ...marquee.drag.parts.map((p) => partShape("swept", p)));
-  drawing.querySelector("svg")?.append(drag.ghost);
+  if (!rect) return setGhost(null);
+  const ghost = svgEl("g", "marquee");
+  ghost.append(svgRect("sweep", rect), ...marquee.drag.parts.map((p) => partShape("swept", p)));
+  setGhost(ghost);
 }
 
 /** Lights up where the drag can end: free sinks for a source, sources for a sink. */
