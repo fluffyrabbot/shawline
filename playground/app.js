@@ -253,8 +253,7 @@ function relayer() {
   showInspector();
   // A peek or a turn of the switch is what the tour's first step asks for;
   // a peek counts once it is over.
-  if (layer.peeking) tour.update(current());
-  else tour.looked(current());
+  tour.update(current(), layer.peeking ? null : "looked");
 }
 
 // Live checking and drawing, a beat after the last keystroke.
@@ -304,8 +303,7 @@ function refresh() {
   // leaves the mark, and the next load opens the original instead.
   const marked = Boolean(slot) && store.markDrawing(slot);
   shown = doc().diagnostics();
-  if (undoPending) tour.undone(current());
-  else tour.update(current());
+  tour.update(current(), undoPending ? "undone" : null);
   undoPending = false;
   // A selection made on other text (an undo, typing) no longer names anything.
   if (studio && studio.selection && !studio.held && !selectionFits()) studio.select(null, { quiet: true });
@@ -2331,7 +2329,7 @@ function finish(job, result) {
     say("·𐑥𐑱𐑯 has no outputs.");
   } else {
     output.textContent = result.outputs.join("\n");
-    if (job.rev === rev) tour.ran(current());
+    if (job.rev === rev) tour.update(current(), "ran");
   }
   outputRev = job.rev;
   outputMs = `${result.ms < 1 ? "under 1" : Math.round(result.ms)} ms`;

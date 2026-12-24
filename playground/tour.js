@@ -161,8 +161,10 @@ export class Tour {
 
   /**
    * Reads a fresh sheet and advances past every step it shows done.
-   * `event` is what just happened besides: `"ran"`, `"looked"`, or
-   * `"undone"`, which first goes back to the latest earlier step that
+   * `event` is what just happened besides: `"ran"`, a run finished
+   * cleanly; `"looked"`, a peek at the gloss layer ended or its switch was
+   * turned; or `"undone"`, an undo moved the text (a redo is an ordinary
+   * update), which first goes back to the latest earlier step that
    * started on this text, unless the current step started on it too.
    */
   update(view, event = null) {
@@ -177,26 +179,11 @@ export class Tour {
     this.show();
   }
 
-  /** An undo moved the text; a redo is an ordinary update. */
-  undone(view) {
-    this.update(view, "undone");
-  }
-
   /** Makes `step` current, as started on the text last read. */
   enter(step) {
     this.step = step;
     this.entered.length = step;
     this.entered.push(this.src);
-  }
-
-  /** A run finished cleanly. */
-  ran(view) {
-    this.update(view, "ran");
-  }
-
-  /** The gloss layer was looked at: a peek ended, or the switch was turned. */
-  looked(view) {
-    this.update(view, "looked");
   }
 
   advance() {

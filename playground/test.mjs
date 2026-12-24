@@ -933,11 +933,11 @@ test("the tour walks 03-double to the end", () => {
   tour.start(view(src));
   assert.equal(tour.step, 0);
   assert.ok(tour.rings().length > 0, "step 1 rings 𐑐");
-  tour.looked(view(src));
+  tour.update(view(src), "looked");
   assert.equal(tour.step, 0, "step 1 waits for Next");
   tour.advance();
   assert.ok(tour.rings().length > 0, "step 2 rings what to read");
-  tour.looked(view(src));
+  tour.update(view(src), "looked");
   assert.equal(tour.step, 2, "a look at the layer is step 2");
   step(({ outWire }) => edits.remove_wire(src, outWire.cells[0].row, outWire.cells[0].col));
   step(({ tee, sink }) => edits.connect(src, tee.row, tee.col, sink.row, sink.col));
@@ -950,7 +950,7 @@ test("the tour walks 03-double to the end", () => {
   });
   step(({ tee, sink }) => edits.connect(src, tee.row, tee.col, sink.row, sink.col));
   assert.deepEqual(outputsOf(src), ["42"]);
-  tour.ran(view(src));
+  tour.update(view(src), "ran");
   assert.equal(tour.finished, true);
   assert.deepEqual(tour.rings(), []);
 });
@@ -959,13 +959,13 @@ test("the tour steps back on undo and forward again on redo", () => {
   const tour = new Tour(fakeHost(), () => {});
   tour.start(view(double));
   tour.advance();
-  tour.looked(view(double));
+  tour.update(view(double), "looked");
   assert.equal(tour.step, 2, "at Cut a wire");
   const { outWire } = tour.parts;
   const cut = edits.remove_wire(double, outWire.cells[0].row, outWire.cells[0].col).text;
   tour.update(view(cut));
   assert.equal(tour.step, 3, "at Draw it back");
-  tour.undone(view(double));
+  tour.update(view(double), "undone");
   assert.equal(tour.step, 2, "undoing the cut goes back to Cut a wire");
   tour.update(view(cut));
   assert.equal(tour.step, 3, "redoing it comes forward again");
@@ -974,9 +974,9 @@ test("the tour steps back on undo and forward again on redo", () => {
   tour.update(view(drawn));
   assert.equal(tour.step, 4, "drawing the wire back by hand moves on, whatever text it gives");
   tour.update(view(`${drawn}\n`));
-  tour.undone(view(drawn));
+  tour.update(view(drawn), "undone");
   assert.equal(tour.step, 4, "an edit undone on the text a step started on stays there");
-  tour.undone(view(cut));
+  tour.update(view(cut), "undone");
   assert.equal(tour.step, 3, "the undo of the redrawn wire goes back to Draw it back");
 });
 
@@ -1017,7 +1017,7 @@ test("the tour's second step rings ·𐑥𐑱𐑯 with its strip and the 𐑐 no
   assert.doesNotMatch(text(), /\[read\]/, "it writes its readings itself");
   tour.update(view(edits.remove_wire(double, 14, 18).text));
   assert.equal(tour.step, 1, "an edit isn't a look");
-  tour.looked(view(double));
+  tour.update(view(double), "looked");
   assert.equal(tour.step, 2);
   assert.match(text(), /\[read\]$/, "the steps after it are shown through the layer");
 });
