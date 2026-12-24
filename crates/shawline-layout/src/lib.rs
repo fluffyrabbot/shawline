@@ -124,12 +124,16 @@ pub enum Place {
     Inside { def: usize, node: Option<usize> },
 }
 
-/// Lays out the valid sheet in `doc` from nothing (module docs).
-pub fn relayout(doc: &Doc) -> Result<String, Refusal> {
-    let invalid = || Refusal {
+/// The refusal of a sheet with errors.
+fn invalid() -> Refusal {
+    Refusal {
         kind: RefusalKind::Invalid,
         reason: "This sheet has errors, so it can't be laid out. Fix the errors first.".to_owned(),
-    };
+    }
+}
+
+/// Lays out the valid sheet in `doc` from nothing (module docs).
+pub fn relayout(doc: &Doc) -> Result<String, Refusal> {
     if doc.has_errors() {
         return Err(invalid());
     }
@@ -150,12 +154,7 @@ pub fn draw(sheet: &Sheet, comments: &[Comment]) -> Result<String, Refusal> {
     let (program, diags) = shawline_ir::lower(sheet);
     let program = match program {
         Some(p) if !diags.iter().any(|d| d.severity() == shawline_grid::Severity::Error) => p,
-        _ => {
-            return Err(Refusal {
-                kind: RefusalKind::Invalid,
-                reason: "This sheet has errors, so it can't be laid out. Fix the errors first.".to_owned(),
-            });
-        }
+        _ => return Err(invalid()),
     };
     let defs = model::defs(sheet, &|_, lit| model::literal_text(lit));
     lay(&defs, comments, &program)
