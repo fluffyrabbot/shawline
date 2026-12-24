@@ -20,7 +20,7 @@ const LARGEST = 2n ** 63n - 1n;
 export const SCRUB_PX = 8;
 
 /** The entry point's name (SPEC §5): a new definition takes it while the sheet has none. */
-export const MAIN = "𐑥𐑱𐑯";
+const MAIN = "𐑥𐑱𐑯";
 
 /**
  * A new definition's name once the sheet has a main: 𐑯𐑿 ("new"), then
@@ -32,7 +32,7 @@ const NEW = "𐑯𐑿";
 const NIL = "𐑯𐑦𐑤";
 
 /** The first arm's guard on a switch the Box tool draws, so `+ arm` can add the default arm after it. */
-export const FIRST_GUARD = "0";
+const FIRST_GUARD = "0";
 
 const BOM = "﻿";
 
@@ -43,7 +43,7 @@ const within = (at, r) => at.row >= r.top && at.row <= r.bottom && at.col >= r.l
 const cellOf = ({ row, col }) => ({ row, col });
 
 /** The inclusive rectangle with corners at two cells. */
-export const rectOf = (a, b) => ({
+const rectOf = (a, b) => ({
   top: Math.min(a.row, b.row), left: Math.min(a.col, b.col), bottom: Math.max(a.row, b.row), right: Math.max(a.col, b.col),
 });
 
@@ -95,7 +95,7 @@ export function badgeCell(view, cells) {
 }
 
 /** The port at a cell, as `{ box, port }`, or undefined. */
-export const portAt = (view, at) => view.ports.get(keyOf(at));
+const portAt = (view, at) => view.ports.get(keyOf(at));
 
 /** The definition port whose name is the text at `text`'s cell. */
 const portNamed = (view, text) =>
@@ -123,7 +123,7 @@ export function definitionName(view, names, { main = true } = {}) {
 }
 
 /** The name a definition's new port takes: the first of `names` (wasm's `port_names()`) none of its ports has. */
-export function portName(box, names) {
+function portName(box, names) {
   return firstFree(names, new Set(box.ports.map((p) => p.name?.content).filter(Boolean)));
 }
 
@@ -171,7 +171,7 @@ export const sourceAt = (view, at) =>
 export const sinkAt = (view, at) => view.sinks.find((s) => same(s, at));
 /** The editable wire through a cell, if any. */
 export const wireAt = (view, at) => (view.byCell.get(keyOf(at)) ?? []).find((w) => w.source) ?? null;
-export const textAt = (view, at) => view.texts.find((t) => t.row === at.row && at.col >= t.col && at.col < t.col + t.span);
+const textAt = (view, at) => view.texts.find((t) => t.row === at.row && at.col >= t.col && at.col < t.col + t.span);
 
 /** The innermost box under a cell: a node before its definition. */
 export function boxAt(view, at) {
@@ -180,7 +180,7 @@ export function boxAt(view, at) {
 }
 
 /** The box whose border holds a cell, or null: the innermost box under it, when the cell is on its border. */
-export function borderAt(view, at) {
+function borderAt(view, at) {
   const box = boxAt(view, at);
   const edge = box && (at.row === box.top || at.row === box.bottom || at.col === box.left || at.col === box.right);
   return edge ? box : null;
@@ -328,7 +328,7 @@ function countParts(parts) {
  * tees that are sources, arrowheads (a wired one selects its branch) and
  * wires that are editable.
  */
-export function objects(view) {
+function objects(view) {
   const list = [];
   for (const box of view.boxes) {
     list.push({ kind: "box", box });
@@ -1499,7 +1499,6 @@ export class Studio {
    * cycle (`C003`). A node's own output isn't offered for its input.
    */
   endsFor(target, view = this.view()) {
-    const cell = (c) => ({ row: c.row, col: c.col });
     const cycles = (doc) => doc.diagnostics().filter((d) => d.code === "C003").length;
     const before = cycles(this.doc());
     const fits = (edit) => {
@@ -1513,12 +1512,12 @@ export class Studio {
     if (target?.kind === "source") {
       const scope = target.source.scope;
       return view.sinks.filter((s) => !s.wired && s.scope === scope
-        && fits({ kind: "connect", from: cell(target.source), to: cell(s) }));
+        && fits({ kind: "connect", from: cellOf(target.source), to: cellOf(s) }));
     }
     if (target?.kind === "sink" || target?.kind === "branch") {
       const kind = target.kind === "sink" ? "connect" : "rewire";
       return view.sources.filter((s) => s.scope === target.sink.scope
-        && fits({ kind, from: cell(s), to: cell(target.sink) }));
+        && fits({ kind, from: cellOf(s), to: cellOf(target.sink) }));
     }
     return [];
   }
@@ -1568,10 +1567,9 @@ export class Studio {
     const end = this.end;
     const from = w.from;
     this.wiring = null;
-    const cell = (c) => ({ row: c.row, col: c.col });
-    if (from.kind === "source") this.edit({ kind: "connect", from: cell(from.source), to: cell(end) });
-    else if (from.kind === "sink") this.edit({ kind: "connect", from: cell(end), to: cell(from.sink) });
-    else this.edit({ kind: "rewire", from: cell(end), to: cell(from.sink) });
+    if (from.kind === "source") this.edit({ kind: "connect", from: cellOf(from.source), to: cellOf(end) });
+    else if (from.kind === "sink") this.edit({ kind: "connect", from: cellOf(end), to: cellOf(from.sink) });
+    else this.edit({ kind: "rewire", from: cellOf(end), to: cellOf(from.sink) });
     this.host.changed();
     return true;
   }
