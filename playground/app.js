@@ -369,8 +369,10 @@ function showFailure(error) {
 addEventListener("error", (e) => showFailure(e.error ?? e.message));
 addEventListener("unhandledrejection", (e) => showFailure(e.reason));
 
+/** A new element; a button never submits a form. */
 function el(tag, className, text) {
   const node = document.createElement(tag);
+  if (tag === "button") node.type = "button";
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
@@ -409,7 +411,6 @@ function problem(d, i) {
   // button, so the keyboard can jump too; its click is the row's.
   const where = `${d.row + 1}:${d.col + 1}`;
   const at = el("button", "pos", where);
-  at.type = "button";
   at.setAttribute("aria-label", `Go to ${where}`);
   at.addEventListener("focus", () => highlight(i, true));
   at.addEventListener("blur", () => highlight(i, false));
@@ -470,7 +471,6 @@ let layoutGhost = null;
 
 function fixButton(repair, i) {
   const button = layer.say(el("button", "quiet fix"), repair.label);
-  button.type = "button";
   const fix = repair.edit ? "Hover to see the fix drawn, press to make it" : "Press to start the fix";
   button.dataset.plainTitle = `${fix}. In the drawing, F fixes the diagnostic at the cursor.`;
   button.title = button.dataset.plainTitle;
@@ -1046,7 +1046,6 @@ function showArmHandle() {
   if (target?.kind !== "box" || !switchLike(target.box) || studio.held || !geo) return;
   const { box } = target;
   const button = el("button", "arm-handle keep", "+ arm");
-  button.type = "button";
   button.title = "Add an arm below (A)";
   button.addEventListener("pointerdown", (e) => e.stopPropagation());
   button.addEventListener("click", (e) => {
@@ -1170,7 +1169,6 @@ function offerRoom(refusal, edit, then) {
   if (!roomed.ok) return null;
   const ghost = sheetGhost(roomed.doc);
   const button = el("button", "make-room keep", "Make room");
-  button.type = "button";
   const added = roomed.inserted.map((i) => `${i.count} ${i.axis}${i.count > 1 ? "s" : ""}`).join(" and ");
   button.title = added ? `Insert ${added} so this fits` : "Insert room so this fits";
   button.addEventListener("pointerdown", (e) => e.stopPropagation());
@@ -1692,7 +1690,6 @@ function toggleHelp(on = !helpShown()) {
     const list = el("dl");
     for (const [k, what] of KEYS) list.append(el("dt", "", k), el("dd", "", what));
     const close = el("button", "quiet", "Close");
-    close.type = "button";
     close.addEventListener("click", () => toggleHelp(false));
     help.append(el("h3", "", "Keys in the drawing"), list, close);
   }
@@ -1783,7 +1780,6 @@ function showInspector() {
 /** Remove: Delete and Backspace do the same. */
 function removeButton() {
   const button = el("button", "quiet remove", "Remove");
-  button.type = "button";
   button.title = "Take the selection out of the drawing (Delete)";
   button.addEventListener("click", () => {
     studio.remove();
@@ -1795,7 +1791,6 @@ function removeButton() {
 /** Inline, for a selected call of a definition on the sheet: `N` does the same. */
 function inlineButton({ at, name }) {
   const button = el("button", "quiet inline-call", "Inline");
-  button.type = "button";
   button.title = `Put the body of ·${name} in this node's place, laying out what calls it afresh. Hover to see it drawn (N)`;
   layoutButton(button, { kind: "inline", at }, () => {
     studio.inline();
@@ -1807,7 +1802,6 @@ function inlineButton({ at, name }) {
 /** Make definition, before its name is asked for: `M` does the same. */
 function extractButton() {
   const button = el("button", "quiet make-definition", "Make definition…");
-  button.type = "button";
   button.title = "Take the selection out into a new definition below the sheet, and call it here (M)";
   button.addEventListener("click", () => studio.startExtract());
   return button;
@@ -1825,7 +1819,6 @@ function extractField() {
   input.value = studio.extraction.name;
   input.setAttribute("aria-label", "The new definition's name");
   const make = el("button", "quiet", "Make");
-  make.type = "button";
   const commit = () => {
     studio.extraction.name = input.value;
     studio.extract(input.value);
@@ -1898,7 +1891,6 @@ function stepper(label, n, set) {
   const more = el("button", "quiet", "+");
   const word = label.toLowerCase();
   for (const [button, by, says] of [[fewer, -1, `One fewer ${word.slice(0, -1)}`], [more, 1, `One more ${word.slice(0, -1)}`]]) {
-    button.type = "button";
     button.setAttribute("aria-label", says);
     button.title = says;
     button.addEventListener("click", () => set(n + by));
@@ -2155,7 +2147,6 @@ function showTrace(state, detail = "", at = null) {
   if (at) {
     // One-based, like the diagnostics.
     const jump = el("button", "link", `runtime error ${at.row + 1}:${at.col + 1}`);
-    jump.type = "button";
     layer.say(jump, `${title} Click to show where it failed.`, { title: true });
     jump.addEventListener("click", () => jumpTo(at));
     traceState.replaceChildren(jump);
@@ -2338,7 +2329,6 @@ function finish(job, result) {
     const text = at ? `error ${at.row + 1}:${at.col + 1} ${at.code}: ${at.message}` : result.error;
     if (at) {
       const failure = layer.say(el("button", "failure"), text);
-      failure.type = "button";
       failure.addEventListener("click", () => jumpTo(at));
       output.replaceChildren(failure);
     } else {
@@ -3028,7 +3018,6 @@ function offerStopped(stopped) {
   const text = store.stopped(stopped);
   if (text === null) return;
   const open = el("button", "", "Open the draft anyway");
-  open.type = "button";
   open.addEventListener("click", async () => {
     if (store.restoreStopped(stopped)) await openSlot(stopped);
   });
