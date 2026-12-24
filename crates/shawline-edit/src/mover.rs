@@ -19,6 +19,7 @@ use shawline_shape::{Diagram, EndKind, PortKind};
 
 use crate::canon::{Sheets, tidy};
 use crate::check::{DIAGNOSTICS, Shift, same};
+use crate::cut::codes;
 use shawline_route::{BEND, BUDGET, CLEARANCE, Cell, Found, Miss, Start, TEE, Terrain, toward};
 use crate::sheet::{across, borders, glyph, is_corner, keep_clear, perimeter};
 use crate::{Blockage, Refusal, RefusalKind, refusal_kind};
@@ -122,14 +123,6 @@ pub(crate) fn reshape(
     ports: &HashMap<Pos, Pos>,
 ) -> Result<String, Refusal> {
     Mover::reshaped(grid, diagram, index, new_rect, cells, ports)?.run(BUDGET)
-}
-
-/// Non-lint diagnostic codes, sorted: positions move with the box.
-fn codes(doc: &Doc) -> Vec<&'static str> {
-    let mut codes: Vec<&'static str> =
-        doc.diagnostics().iter().map(|d| d.code).filter(|c| !c.starts_with('L')).collect();
-    codes.sort_unstable();
-    codes
 }
 
 /// Indices of `index` and every box inside it.

@@ -17,10 +17,10 @@ use shawline_shape::{Diagram, EndKind, PortKind, TextKind};
 
 use crate::canon::Sheets;
 use crate::drawing::{is_word, items, renumber, settle};
-use crate::mapped::{self, Read};
+use crate::mapped::{self, Read, read};
 use crate::model::{Model, Sink, Term};
 use crate::sheet::Canvas;
-use crate::wiring::{MAX_PORTS, cut_branch, cut_end, erase_wire, node_cells, node_ports, node_rect, read};
+use crate::wiring::{MAX_PORTS, cut_branch, cut_end, erase_wire, node_cells, node_ports, node_rect};
 use crate::{BoxKind, Edited, Refusal, RefusalKind};
 
 /// One wire cut, named by what it meets, so it names the same wire on

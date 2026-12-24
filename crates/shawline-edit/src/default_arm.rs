@@ -16,10 +16,10 @@ use shawline_shape::structure::{End, PortPart, Routing, Structure, Term as Part}
 use crate::canon::{Sheets, tidy};
 use crate::cut;
 use crate::drawing::rule;
-use crate::mapped::{self, compose};
+use crate::mapped::{self, compose, read};
 use crate::model::{Model, Sink, Term};
 use crate::sheet::Canvas;
-use crate::wiring::{join, read};
+use crate::wiring::join;
 use crate::{Axis, BoxKind, Edited, Insertion, Refusal, RefusalKind};
 
 pub(crate) fn add_default_arm(doc: &Doc, corner: Pos) -> Result<Edited, Refusal> {

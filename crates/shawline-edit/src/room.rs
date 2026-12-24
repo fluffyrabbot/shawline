@@ -36,7 +36,8 @@ pub(crate) fn make_room(doc: &Doc, edit: &Edit) -> Result<Roomed, Refusal> {
     }
     let sheets = Sheets::read(doc, refusal.at)?;
     let carry = |p: Pos| sheets.entity(p).or_else(|| sheets.place(p)).unwrap_or(p);
-    let edit = readdress(edit, &carry);
+    // Parts and places go alike from the given text to the canonical one.
+    let edit = readdress_by(edit, &carry, &carry);
     let at = carry(refusal.at);
     let canon = sheets.doc();
     let diagram = mapped::read(canon).1;
@@ -253,12 +254,6 @@ fn landing(diagram: &Diagram, edit: &Edit) -> Option<(usize, usize, Rect)> {
         }
         _ => None,
     }
-}
-
-/// `edit` with every cell it names taken through `f`, for a map under
-/// which parts and places go alike (the given text to the canonical one).
-pub(crate) fn readdress(edit: &Edit, f: &impl Fn(Pos) -> Pos) -> Edit {
-    readdress_by(edit, f, f)
 }
 
 /// `edit` with every cell it names taken through `part` when it names a

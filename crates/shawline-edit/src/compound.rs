@@ -4,16 +4,11 @@
 //! step is, and its map runs through both.
 
 use shawline_doc::Doc;
-use shawline_grid::Pos;
-
-use shawline_grid::Dir;
-use shawline_shape::TextKind;
-use shawline_vm::builtin::EMPTY_LIST_NAME;
+use shawline_grid::{Dir, Pos};
 
 use crate::canon::Sheets;
 use crate::mapped::{self, compose};
 use crate::model::{Model, no_sink, no_source};
-use crate::retext::token;
 use crate::sheet::Canvas;
 use crate::wiring::node_rect;
 use crate::{Blockage, Edited, NewSource, Placed, Refusal, RefusalKind, connect, disconnect, place_node};
@@ -118,7 +113,7 @@ pub(crate) fn feed(doc: &Doc, to: Pos, source: &NewSource) -> Result<Edited, Ref
         return Err(Refusal::new(to, RefusalKind::Target, why));
     }
     if let NewSource::Constant(content) = source
-        && !is_constant(content)
+        && crate::drawing::constant(content).is_none()
     {
         return Err(Refusal::new(to, RefusalKind::Target, "a constant is a number, a «text» or 𐑯𐑦𐑤"));
     }
@@ -161,14 +156,6 @@ pub(crate) fn feed(doc: &Doc, to: Pos, source: &NewSource) -> Result<Edited, Ref
             let why = "there's no room left of this arrowhead for a new source; move what's there";
             Refusal::new(to, RefusalKind::Blocked(Blockage::NoRoom), why)
         }
-    })
-}
-
-/// Whether `content` written alone is a constant: a number, a `«»` text
-/// or `𐑯𐑦𐑤`.
-fn is_constant(content: &str) -> bool {
-    token(content).is_some_and(|t| {
-        matches!(t.kind, TextKind::Number | TextKind::Literal) || (t.kind == TextKind::Word && t.content == EMPTY_LIST_NAME)
     })
 }
 

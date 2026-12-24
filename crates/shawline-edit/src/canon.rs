@@ -17,6 +17,7 @@
 use shawline_doc::Doc;
 use shawline_grid::{Grid, Pos};
 use shawline_shape::Diagram;
+use shawline_shape::structure::port_index;
 
 use crate::model::{Model, Term};
 use crate::{Refusal, RefusalKind};
@@ -95,12 +96,10 @@ impl<'a> Sheets<'a> {
     /// same text. `None` for any other cell.
     pub(crate) fn entity(&self, p: Pos) -> Option<Pos> {
         let (given, canon) = (self.given().1, self.canon().1);
-        if let Some((b, k)) = port_index(given, p) {
+        if let Some((b, k)) = port_index(&given.boxes, p) {
             return Some(canon.boxes[b].ports[k].pos);
         }
-        let t = given.texts.iter().position(|t| {
-            t.pos.row == p.row && (t.pos.col..t.pos.col + t.width).contains(&p.col)
-        })?;
+        let t = given.text_at(p)?;
         let to = canon.texts[t].pos;
         Some(Pos::new(to.row, to.col + (p.col - given.texts[t].pos.col)))
     }
@@ -193,14 +192,6 @@ fn shape(model: &Model, w: usize, lift: impl Fn(Pos) -> Option<Pos>) -> (Vec<Ter
     terms.sort();
     let wire = &model.diagram.wires[w];
     (terms, wire.tees.len(), wire.crossings.len())
-}
-
-/// The box and index within it of the port at `p`.
-fn port_index(d: &Diagram, p: Pos) -> Option<(usize, usize)> {
-    d.boxes
-        .iter()
-        .enumerate()
-        .find_map(|(b, shape)| shape.ports.iter().position(|q| q.pos == p).map(|k| (b, k)))
 }
 
 fn corner(d: &Diagram, b: usize) -> Pos {

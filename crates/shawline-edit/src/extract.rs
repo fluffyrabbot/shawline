@@ -29,10 +29,10 @@ use crate::canon::{Sheets, tidy};
 use crate::clearing::Rebox;
 use crate::cut::codes;
 use crate::drawing::{is_word, items, rule};
-use crate::mapped::{self, Read};
-use crate::model::{Model, Scope, Sink, Term};
+use crate::mapped::{self, Read, read};
+use crate::model::{Model, Scope, Term};
 use crate::sheet::{Canvas, across, glyph};
-use crate::wiring::{cut_branch, erase_wire, node_rect, read};
+use crate::wiring::{cut_branch, erase_wire, node_rect};
 use crate::{BoxKind, Blockage, Edited, Extracted, PORT_NAMES, Refusal, RefusalKind, connect, place_node};
 
 /// Wire cells between the input names and the pick, and between the pick
@@ -509,7 +509,7 @@ fn clear(sheets: &Sheets, model: &Model, pick: &Pick, flows: &Flows, at: Pos) ->
     for &sink in flows.inputs.iter().flat_map(|f| &f.inside) {
         let (g, d) = read(&current);
         let m = Model::new(g, d);
-        let Some(sink) = sink_at(&m, sink) else { continue };
+        let Ok(sink) = m.sink(sink) else { continue };
         let Some(w) = m.wire_of(sink.term()) else { continue };
         let mut canvas = Canvas::new(g);
         cut_branch(&mut canvas, &m, w, &sink);
@@ -580,11 +580,6 @@ fn call(sheets: &Sheets, cleared: &Doc, name: &str, flows: &Flows, corner: Pos, 
     }
     let map = mapped::map(sheets.canon(), mapped::read(&current), Some);
     Ok(Edited { doc: current, map, tidied: false })
-}
-
-/// The sink at `p`: an arrowhead on a box border, or an inline node's.
-fn sink_at(model: &Model, p: Pos) -> Option<Sink> {
-    model.sink(p).ok()
 }
 
 // ---------------------------------------------------------------------------

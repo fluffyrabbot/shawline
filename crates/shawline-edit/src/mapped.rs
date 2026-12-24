@@ -141,28 +141,14 @@ fn wires(from: Read, to: Read, map: &Mapping, cell: &impl Fn(Pos) -> Option<Pos>
     let mut taken = vec![false; new.wires.len()];
     let mut out = vec![None; old.wires.len()];
     for (w, slot) in out.iter_mut().enumerate() {
-        let terms: Vec<Term> =
-            Structure::wire(from.0, old, w).terms.iter().filter(|t| names(t)).filter_map(|t| carried(t, map)).collect();
-        let found = if terms.is_empty() && !Structure::wire(from.0, old, w).terms.iter().any(names) {
-            let mut votes: HashMap<usize, usize> = HashMap::new();
-            for &p in &old.wires[w].cells {
-                if let Some(v) = cell(p).and_then(|q| unnamed.get(&q)) {
-                    *votes.entry(*v).or_default() += 1;
-                }
-            }
-            votes.into_iter().filter(|&(v, _)| !taken[v]).max_by_key(|&(v, n)| (n, std::cmp::Reverse(v))).map(|(v, _)| v)
+        let all = Structure::wire(from.0, old, w).terms;
+        let terms: Vec<Term> = all.iter().filter(|t| names(t)).filter_map(|t| carried(t, map)).collect();
+        let found = if terms.is_empty() && !all.iter().any(names) {
+            elect(old.wires[w].cells.iter().filter_map(|&p| cell(p).and_then(|q| unnamed.get(&q)).copied()), &taken)
         } else {
             let source = terms.iter().filter(|t| t.facing == shawline_grid::Dir::W).find_map(|t| owner.get(t));
             let by_source = source.copied().filter(|&v| !taken[v]);
-            by_source.or_else(|| {
-                let mut votes: HashMap<usize, usize> = HashMap::new();
-                for t in &terms {
-                    if let Some(&v) = owner.get(t) {
-                        *votes.entry(v).or_default() += 1;
-                    }
-                }
-                votes.into_iter().filter(|&(v, _)| !taken[v]).max_by_key(|&(v, n)| (n, std::cmp::Reverse(v))).map(|(v, _)| v)
-            })
+            by_source.or_else(|| elect(terms.iter().filter_map(|t| owner.get(t).copied()), &taken))
         };
         if let Some(v) = found {
             taken[v] = true;
@@ -170,4 +156,12 @@ fn wires(from: Read, to: Read, map: &Mapping, cell: &impl Fn(Pos) -> Option<Pos>
         }
     }
     out
+}
+
+/// The wire voted for most often that isn't `taken`; a tie goes to the
+/// first.
+fn elect(votes: impl Iterator<Item = usize>, taken: &[bool]) -> Option<usize> {
+    let mut count: HashMap<usize, usize> = HashMap::new();
+    votes.for_each(|v| *count.entry(v).or_default() += 1);
+    count.into_iter().filter(|&(v, _)| !taken[v]).max_by_key(|&(v, n)| (n, std::cmp::Reverse(v))).map(|(v, _)| v)
 }

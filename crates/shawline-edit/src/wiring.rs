@@ -26,6 +26,7 @@ use shawline_vm::bytecode::Prim;
 
 use crate::canon::{Sheets, tidy};
 use crate::clearing::Cut;
+use crate::mapped::read;
 use crate::drawing::{blank, holder, room_for};
 use crate::BoxKind;
 use crate::model::{Model, Sink, Source, Term, no_sink, no_source};
@@ -66,12 +67,6 @@ pub(crate) fn finish(
         })
     })?;
     Ok(doc)
-}
-
-/// The grid and diagram of a text an edit wrote.
-pub(crate) fn read(doc: &Doc) -> (&Grid, &Diagram) {
-    let grid = doc.grid().expect("edits write only repertoire characters");
-    (grid, doc.diagram().expect("a sheet on the grid is recognized"))
 }
 
 // ---------------------------------------------------------------------------
