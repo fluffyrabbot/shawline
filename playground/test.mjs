@@ -43,22 +43,6 @@ const edits = Object.fromEntries(
 );
 
 let failed = 0;
-let skipped = 0;
-/**
- * Whether agent E1's edits (`set_text`, `insert`, `make_room`, …) have
- * landed: until they do, they refuse as `unsupported`, and the checks that
- * need them are skipped with a marker instead of failing.
- */
-const E1 = (() => {
-  const probe = shawline.apply(sheet(corpus("03-double.shaw")), { kind: "set_text", at: cell(14, 2), content: "22" });
-  return probe.ok || probe.kind !== "unsupported";
-})();
-function pendingE1(name, body) {
-  if (E1) return test(name, body);
-  skipped++;
-  console.log(`skip  ${name} (pending E1: its edits refuse as unsupported)`);
-}
-
 function test(name, body) {
   try {
     body();
@@ -222,7 +206,7 @@ test("preview shows the path connect would draw", () => {
   assert.equal(sheet(double).preview(false, 3, 3, 5, 10), undefined);
 });
 
-pendingE1("preview's path runs from the source to the arrowhead, ends included, and from an arrowhead too", () => {
+test("preview's path runs from the source to the arrowhead, ends included, and from an arrowhead too", () => {
   const bare = edits.remove_wire(double, 5, 4).text;
   const { path } = sheet(bare).preview(false, 5, 0, 5, 10);
   // From the source's own cell, the input's name 𐑯, to the arrowhead.
@@ -352,7 +336,7 @@ test("apply refuses an edit object written wrong, and a blocked move offers make
   assert.deepEqual([blocked.ok, blocked.kind, blocked.remedy], [false, "blocked", "make-room"]);
 });
 
-pendingE1("place_connected is one edit: a refused connect places nothing", () => {
+test("place_connected is one edit: a refused connect places nothing", () => {
   const gone = sheet(edits.remove_node(double, 13, 8).text);
   const before = gone.text;
   const placing = (from) => ({ kind: "place_connected", at: cell(14, 8), word: "𐑛𐑳𐑚𐑩𐑤", inputs: 1, outputs: 1, from });
@@ -1469,22 +1453,8 @@ test("a palette pick made with the arrow keys places what is highlighted", () =>
   assert.ok(offer(callees, "feed").every((c) => c.inputs > 0));
 });
 
-/**
- * Whether `feed` has landed: until it does it refuses as `unsupported`,
- * and the check that needs it is skipped with a marker.
- */
 const unfed = edits.disconnect(double, 14, 8).text.replace("│ 21 ", "│    ");
-const FEED = (() => {
-  const probe = shawline.apply(sheet(unfed), { kind: "feed", to: cell(14, 8), source: { kind: "constant", content: "0" } });
-  return probe.ok || probe.kind !== "unsupported";
-})();
-function pendingFeed(name, body) {
-  if (FEED) return test(name, body);
-  skipped++;
-  console.log(`skip  ${name} (pending feed: it refuses as unsupported)`);
-}
-
-pendingFeed("an arrowhead fed from the palette gets a number as one feed edit and one undo step", () => {
+test("an arrowhead fed from the palette gets a number as one feed edit and one undo step", () => {
   const { host, studio } = studioOn(unfed);
   const [number] = offer([], "source");
   assert.equal(number.gloss, "Number");
@@ -1547,7 +1517,7 @@ test("a branch selection survives a move", () => {
   assert.ok(chosen.cells.length > 0);
 });
 
-pendingE1("a selection survives an insertion", () => {
+test("a selection survives an insertion", () => {
   const { studio, host, press, seek } = studioOn(double);
   seek((s) => s.kind === "box" && s.box.top === 13 && s.box.left === 8);
   studio.cursor = cell(12, 4);
@@ -1560,7 +1530,7 @@ pendingE1("a selection survives an insertion", () => {
   assert.equal(host.current, double, "deleting the row again gives the sheet back");
 });
 
-pendingE1("a selection survives a retext", () => {
+test("a selection survives a retext", () => {
   const { studio, host, press, seek } = studioOn(double);
   seek((s) => s.kind === "source" && s.text?.content === "21");
   assert.equal(press("Enter"), true);
@@ -1569,7 +1539,7 @@ pendingE1("a selection survives a retext", () => {
   assert.deepEqual([studio.selection.kind, studio.selection.text.content], ["source", "22"]);
 });
 
-pendingE1("a scrub commits one undo step, and stops at the last value that fits", () => {
+test("a scrub commits one undo step, and stops at the last value that fits", () => {
   const { studio, host, seek } = studioOn(double);
   seek((s) => s.kind === "source" && s.text?.content === "21");
   assert.equal(studio.scrubbable, true);
@@ -1633,22 +1603,6 @@ test("the live region says what the selection is, with its description", () => {
 
 // Studio Phase 2, wave 2 (PLAN P10): drawing boxes, ports and arms, port
 // counts, inline nodes and renaming, each gesture one edit.
-
-/**
- * Whether agent E2's edits (`place_definition`, `add_port`, `set_ports`,
- * …) have landed: until they do, they refuse as `unsupported`, and the
- * checks that need them are skipped with a marker instead of failing.
- */
-const E2 = (() => {
-  const rect = { top: 0, left: 0, bottom: 4, right: 12 };
-  const probe = shawline.apply(sheet(""), { kind: "place_definition", rect, name: "𐑥𐑱𐑯" });
-  return probe.ok || probe.kind !== "unsupported";
-})();
-function pendingE2(name, body) {
-  if (E2) return test(name, body);
-  skipped++;
-  console.log(`skip  ${name} (pendingE2: its edits refuse as unsupported)`);
-}
 
 const { KEYS, portSpot, armsOf, switchLike, portCounts } = await import("./studio.js");
 const PORT_NAMES = shawline.port_names();
@@ -1876,7 +1830,7 @@ test("every new gesture's key is in the ? overlay", () => {
   assert.match(KEYS.find(([k]) => k === "/")[1], /wire/);
 });
 
-pendingE2("the Box tool draws a definition, and typing in its open field renames it", () => {
+test("the Box tool draws a definition, and typing in its open field renames it", () => {
   const { studio, host } = studioOn("");
   assert.equal(studio.placeBox({ top: 0, left: 0, bottom: 4, right: 16 }), true, host.refusals[0]?.reason);
   const made = boxOf(host.current, 0, 0);
@@ -1887,7 +1841,7 @@ pendingE2("the Box tool draws a definition, and typing in its open field renames
   assert.equal(host.steps.length, 2, "one undo step each");
 });
 
-pendingE2("a port added to a definition is named 𐑨, its field opens, and typing renames it", () => {
+test("a port added to a definition is named 𐑨, its field opens, and typing renames it", () => {
   const { studio, host } = studioOn(double);
   assert.equal(studio.addPort(cell(7, 0)), true, host.refusals[0]?.reason);
   const port = boxOf(host.current, 2, 0).ports.find((p) => p.row === 7);
@@ -1897,7 +1851,7 @@ pendingE2("a port added to a definition is named 𐑨, its field opens, and typi
   assert.equal(boxOf(host.current, 2, 0).ports.find((p) => p.row === 7).name.content, "𐑥");
 });
 
-pendingE2("+ arm splits an empty box into a guarded arm and a default arm, and keeps it selected", () => {
+test("+ arm splits an empty box into a guarded arm and a default arm, and keeps it selected", () => {
   const { studio, host } = studioOn(squareBox);
   studio.select({ kind: "box", box: readView(sheet(squareBox)).boxes.find((b) => b.parent !== null) });
   assert.equal(studio.addArm(), true, host.refusals[0]?.reason);
@@ -1906,7 +1860,7 @@ pendingE2("+ arm splits an empty box into a guarded arm and a default arm, and k
   assert.deepEqual([studio.selection.kind, studio.selection.box.top, studio.selection.box.left], ["box", 2, 3]);
 });
 
-pendingE2("a stepper gives a node another input, and the node stays selected", () => {
+test("a stepper gives a node another input, and the node stays selected", () => {
   const { studio, host } = studioOn(double);
   studio.select({ kind: "box", box: boxOf(double, 4, 10) });
   assert.equal(studio.setPorts(studio.selection.box, 3, 1), true, host.refusals[0]?.reason);
@@ -1915,7 +1869,7 @@ pendingE2("a stepper gives a node another input, and the node stays selected", (
   assert.ok(wiredSinks(host.current).includes("5:10") && wiredSinks(host.current).includes("6:10"), "ports 0 and 1 keep their wires");
 });
 
-pendingE2("a 1→1 call is spliced into a wire, and its word is selected", () => {
+test("a 1→1 call is spliced into a wire, and its word is selected", () => {
   const { studio, host } = studioOn(double);
   assert.equal(studio.pick({ kind: "place_inline", at: cell(5, 18), word: "𐑖" }), true, host.refusals[0]?.reason);
   assert.ok(sheet(host.current).texts().some((t) => t.row === 5 && t.col === 18 && t.content === "𐑖"));
@@ -1923,7 +1877,7 @@ pendingE2("a 1→1 call is spliced into a wire, and its word is selected", () =>
   assert.ok(wiredSinks(host.current).includes("5:22"), "the definition's output keeps its wire");
 });
 
-pendingE2("a node renamed in the inspector keeps its box selected", () => {
+test("a node renamed in the inspector keeps its box selected", () => {
   const { studio, host } = studioOn(double);
   studio.select({ kind: "box", box: boxOf(double, 4, 10) });
   assert.equal(studio.retext(studio.editable(), "𐑚"), true, host.refusals[0]?.reason);
@@ -1931,7 +1885,7 @@ pendingE2("a node renamed in the inspector keeps its box selected", () => {
   assert.deepEqual([studio.selection.kind, studio.selection.box.word.content], ["box", "𐑚"]);
 });
 
-pendingE2("Delete takes out an arm, a port and a switch, one undo step each", () => {
+test("Delete takes out an arm, a port and a switch, one undo step each", () => {
   const { studio, host, press } = studioOn(abs);
   studio.select(studio.targetAt(cell(11, 15)));
   press("Delete");
@@ -1946,7 +1900,7 @@ pendingE2("Delete takes out an arm, a port and a switch, one undo step each", ()
   assert.equal(boxOf(host.current, 9, 12), undefined);
 });
 
-pendingE2("a drawing edit refused for room carries its edit, so Make room is offered when it would fit", () => {
+test("a drawing edit refused for room carries its edit, so Make room is offered when it would fit", () => {
   const { studio, host } = studioOn(double);
   studio.select({ kind: "box", box: boxOf(double, 4, 10) });
   // Seven rows tall, the node would cross ·𐑛𐑳𐑚𐑩𐑤's bottom border.
@@ -1965,7 +1919,7 @@ pendingE2("a drawing edit refused for room carries its edit, so Make room is off
   }
 });
 
-pendingE2("04-abs builds from an empty sheet through the page's own gestures", () => {
+test("04-abs builds from an empty sheet through the page's own gestures", () => {
   const { studio, host } = studioOn("");
   const ok = (done, what) => assert.equal(done, true, `${what}: ${host.refusals.at(-1)?.reason}`);
   /** Types a name into the field the last gesture opened. */
@@ -2139,25 +2093,6 @@ const studioModule = await import("./studio.js");
 const { Marquee, Ghost, GHOST_MS, partAt, partCell, definitionName } = studioModule;
 const { undrawable } = await import("./view.js");
 
-/**
- * Whether agent E3's work has landed: until it does, `extract` refuses as
- * `unsupported` and `repairs` offers nothing, and the checks that need
- * either are skipped with a marker instead of failing.
- */
-const EXTRACT = {
-  ready: (() => {
-    const probe = shawline.apply(sheet(double), { kind: "extract", picks: [cell(13, 8)], name: "𐑐𐑸𐑑" });
-    return probe.ok || probe.kind !== "unsupported";
-  })(),
-  why: "extract refuses as unsupported",
-};
-const REPAIRS = { ready: sheet(corpus("static/03-no-namer-dot.shaw")).repairs().length > 0, why: "repairs offers nothing" };
-function pendingE3(name, { ready, why }, body) {
-  if (ready) return test(name, body);
-  skipped++;
-  console.log(`skip  ${name} (pendingE3: ${why})`);
-}
-
 /** The cells naming the selected parts, row-major, as `ROW:COL`. */
 const chosen = (studio) => studio.parts.map(partCell).map((c) => `${c.row}:${c.col}`);
 const codesOf = (src) => sheet(src).diagnostics().map((d) => d.code);
@@ -2200,7 +2135,7 @@ test("apply reads extract, restyle, fix and add_default_arm, and refuses them wr
   }
 });
 
-pendingE3("repairs gives each fix's at, code, label, edit and follow-up, every edit applies, and every table code has one", REPAIRS, () => {
+test("repairs gives each fix's at, code, label, edit and follow-up, every edit applies, and every table code has one", () => {
   const offered = new Set();
   for (const name of repairCases) {
     const d = sheet(corpus(name));
@@ -2332,7 +2267,7 @@ test("M opens Make definition's field with a free name of two or more letters, a
   assert.equal(definitionName(taken, PORT_NAMES, { main: false }), "𐑯𐑿𐑨");
 });
 
-pendingE3("Make definition takes main's node and constant out of 03-double as one undo step, and selects the call", EXTRACT, () => {
+test("Make definition takes main's node and constant out of 03-double as one undo step, and selects the call", () => {
   const { studio, host } = studioOn(double);
   const view = readView(sheet(double));
   studio.selectParts([partAt(view, cell(14, 10)), partAt(view, cell(14, 2))]);
@@ -2346,7 +2281,7 @@ pendingE3("Make definition takes main's node and constant out of 03-double as on
   assert.equal(sheet(host.current).formatted(), host.current);
 });
 
-pendingE3("Make definition on 11-even-odd's 𐑚 and its 1 keeps the outputs, or says why it can't", EXTRACT, () => {
+test("Make definition on 11-even-odd's 𐑚 and its 1 keeps the outputs, or says why it can't", () => {
   const src = corpus("11-even-odd.shaw");
   const { studio, host } = studioOn(src);
   const view = readView(sheet(src));
@@ -2445,7 +2380,7 @@ test("F with no known fix at the cursor says so and edits nothing", () => {
   assert.match(host.statuses.at(-1)[0], /^F fixes/);
 });
 
-pendingE3("a Fix applies its repair as one undo step, and the diagnostic goes", REPAIRS, () => {
+test("a Fix applies its repair as one undo step, and the diagnostic goes", () => {
   const src = corpus("static/03-no-namer-dot.shaw");
   const { studio, host } = studioOn(src);
   const [r] = sheet(src).repairs();
@@ -2455,7 +2390,7 @@ pendingE3("a Fix applies its repair as one undo step, and the diagnostic goes", 
   assert.ok(!codesOf(host.current).includes("Y001"));
 });
 
-pendingE3("F fixes the diagnostic at the cursor, or one the selection covers", REPAIRS, () => {
+test("F fixes the diagnostic at the cursor, or one the selection covers", () => {
   const rounded = corpus("static/07-rounded-node.shaw");
   const a = studioOn(rounded);
   a.studio.cursor = cell(4, 6);
@@ -2471,7 +2406,7 @@ pendingE3("F fixes the diagnostic at the cursor, or one the selection covers", R
   assert.ok(!codesOf(b.host.current).includes("C001"));
 });
 
-pendingE3("Y009's Fix… opens the name field, and the name typed into it clears the diagnostic", REPAIRS, () => {
+test("Y009's Fix… opens the name field, and the name typed into it clears the diagnostic", () => {
   const src = corpus("static/05-unnamed-port.shaw");
   const { studio, host } = studioOn(src);
   const r = sheet(src).repairs().find((x) => x.code === "Y009");
@@ -2482,7 +2417,7 @@ pendingE3("Y009's Fix… opens the name field, and the name typed into it clears
   assert.ok(!codesOf(host.current).includes("Y009"));
 });
 
-pendingE3("Y019's Fix… starts wiring at once, and C002's after matching the callee's ports as one undo step", REPAIRS, () => {
+test("Y019's Fix… starts wiring at once, and C002's after matching the callee's ports as one undo step", () => {
   const unfed = corpus("static/01-unfed-port.shaw");
   const a = studioOn(unfed);
   const r = sheet(unfed).repairs().find((x) => x.code === "Y019");
@@ -2513,7 +2448,7 @@ pendingE3("Y019's Fix… starts wiring at once, and C002's after matching the ca
   assert.deepEqual(codesOf(b.host.current).filter((code) => !code.startsWith("L")), []);
 });
 
-pendingE3("W001's Fix… adds a default arm as one undo step, then feeds its unwired port from the palette, with no source in reach", REPAIRS, () => {
+test("W001's Fix… adds a default arm as one undo step, then feeds its unwired port from the palette, with no source in reach", () => {
   const arm = corpus("static/11-no-default-arm.shaw");
   const { studio, host } = studioOn(arm);
   const w = sheet(arm).repairs().find((x) => x.code === "W001");
@@ -2612,7 +2547,7 @@ test("Inline of main's 𐑛𐑳𐑚𐑩𐑤 call in 03-double keeps 42 and takes
   assert.deepEqual([refused.ok, refused.kind], [false, "target"]);
 });
 
-pendingE3("Make definition then Inline gives back a sheet that runs the same, without the definition", EXTRACT, () => {
+test("Make definition then Inline gives back a sheet that runs the same, without the definition", () => {
   for (const [name, picks] of [
     ["13-fanout.shaw", [cell(4, 10)]],
     ["03-double.shaw", [cell(13, 8), cell(14, 2)]],
@@ -3021,5 +2956,4 @@ test("T and N are in the ? overlay", () => {
   assert.match(KEYS.find(([k]) => k === "N")?.[1] ?? "", /^Inline/);
 });
 
-if (skipped) console.log(`${skipped} skipped until E1's, E2's or E3's work lands`);
 process.exit(failed ? 1 : 0);
