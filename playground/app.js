@@ -16,7 +16,7 @@ import { Flight } from "./flight.js";
 import { Layer } from "./layer.js";
 import {
   Studio, KEYS, SCRUB_PX, readView, badgeCell, anchorOf, sameTarget, keyOf, same, sourceAt, sinkAt, wireAt, boxAt,
-  portSpot, switchLike, portCounts, BoxTool, Marquee, Ghost, partAt, partsIn,
+  portSpot, switchLike, portCounts, BoxTool, Marquee, Ghost, partAt, partsIn, charOf,
 } from "./studio.js";
 import { Choices, offer, placing } from "./palette.js";
 import {
@@ -74,12 +74,6 @@ const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
 const isHigh = (unit) => unit >= 0xd800 && unit <= 0xdbff;
 const isLow = (unit) => unit >= 0xdc00 && unit <= 0xdfff;
-
-// A leading byte-order mark isn't a cell (shawline-grid skips it).
-const BOM = "﻿";
-
-/** The text's rows, without a leading byte-order mark. */
-const rowsOf = (text) => (text.startsWith(BOM) ? text.slice(1) : text).split("\n");
 
 /** Puts the caret at a cell, or selects the cell itself. */
 function jumpTo({ row, col }, select = true) {
@@ -762,7 +756,7 @@ const sinkOf = (at, view = current()) => sinkAt(view, at);
 const wireOf = (at, view = current()) => wireAt(view, at);
 /** A wire runs through the cell, but none the mouse can edit. */
 const lockedAt = (at) => (current().byCell.get(keyOf(at))?.length ?? 0) > 0 && !wireOf(at);
-const charAt = ({ row, col }) => [...(rowsOf(studio?.text ?? editor.value)[row] ?? "")][col] ?? " ";
+const charAt = (at) => charOf(current(), at);
 
 drawing.addEventListener("click", (e) => {
   // The click that ends a drag isn't a request for the caret.
