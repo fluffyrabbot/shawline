@@ -216,7 +216,7 @@ pub(crate) struct Expected<'a> {
 pub(crate) fn settle(
     expected: &Expected<'_>,
     what: &str,
-    mut draw: impl FnMut(place::Spacing) -> Result<String, draw::Fault>,
+    mut draw: impl FnMut(place::Spacing) -> Result<String, shawline_route::Miss>,
 ) -> Result<String, Refusal> {
     let failed = || Refusal {
         kind: RefusalKind::Failed,

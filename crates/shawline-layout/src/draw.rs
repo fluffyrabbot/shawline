@@ -4,24 +4,11 @@
 
 use shawline_grid::{Dir, Pos};
 use shawline_route::{CELL, CLEARANCE, Cell, Found, Miss, Start, TEE, Terrain, search, search_toward};
+use shawline_shape::stroke::{E, N, S, W};
 
 use crate::model::{Def, End, Kind, Scope};
 use crate::place::{self, Laid, Shape, Spacing, SwitchShape, char_width};
 use crate::{Comment, Place as CommentPlace};
-
-const N: u8 = 1;
-const E: u8 = 2;
-const S: u8 = 4;
-const W: u8 = 8;
-
-fn bit(d: Dir) -> u8 {
-    match d {
-        Dir::N => N,
-        Dir::E => E,
-        Dir::S => S,
-        Dir::W => W,
-    }
-}
 
 fn glyph(dirs: u8) -> char {
     match dirs {
@@ -45,24 +32,6 @@ enum Occ {
     Block,
     Wire { net: usize, dirs: u8, forced: bool },
     Cross,
-}
-
-/// Why a drawing failed.
-#[derive(Debug)]
-pub(crate) enum Fault {
-    /// A wire found no path.
-    NoPath,
-    /// A wire's search ran out of budget.
-    GaveUp,
-}
-
-impl From<shawline_route::Miss> for Fault {
-    fn from(m: shawline_route::Miss) -> Self {
-        match m {
-            shawline_route::Miss::NoPath => Fault::NoPath,
-            shawline_route::Miss::GaveUp => Fault::GaveUp,
-        }
-    }
 }
 
 struct Canvas {
@@ -97,10 +66,32 @@ impl Canvas {
         self.occ[p.row][p.col] = Occ::Block;
     }
 
-    fn text(&mut self, p: Pos, s: &str) {
+    /// Paints `s` from `p` eastward.
+    fn write(&mut self, p: Pos, s: &str) {
         for (i, c) in s.chars().enumerate() {
             self.put(Pos::new(p.row, p.col + i), c);
         }
+    }
+
+    /// Paints the outline of a box from `tl` to `br`, its corners in
+    /// reading order.
+    fn frame(&mut self, tl: Pos, br: Pos, [a, b, c, d]: [char; 4]) {
+        self.put(tl, a);
+        self.put(Pos::new(tl.row, br.col), b);
+        self.put(Pos::new(br.row, tl.col), c);
+        self.put(br, d);
+        for col in tl.col + 1..br.col {
+            self.put(Pos::new(tl.row, col), '─');
+            self.put(Pos::new(br.row, col), '─');
+        }
+        for row in tl.row + 1..br.row {
+            self.put(Pos::new(row, tl.col), '│');
+            self.put(Pos::new(row, br.col), '│');
+        }
+    }
+
+    fn text(&mut self, p: Pos, s: &str) {
+        self.write(p, s);
         // The spaces either side of a text keep wires from meeting it.
         if p.col > 0 {
             self.block(Pos::new(p.row, p.col - 1));
@@ -182,7 +173,7 @@ pub(crate) struct Drawn {
     flush: Vec<(usize, usize, usize)>,
 }
 
-pub(crate) fn sheet(defs: &[Def], comments: &[Comment], spacing: Spacing) -> Result<String, Fault> {
+pub(crate) fn sheet(defs: &[Def], comments: &[Comment], spacing: Spacing) -> Result<String, Miss> {
     let mut out: Vec<String> = Vec::new();
     let push_item = |out: &mut Vec<String>, rows: Vec<String>| {
         if !out.is_empty() {
@@ -248,7 +239,7 @@ fn widen(d: &mut Drawn, at: usize, by: usize) {
 
 /// Draws one definition at `spacing`, loosening only it, twice at most,
 /// while a wire finds no path.
-pub(crate) fn loosened(d: &Def, notes: &[(Option<usize>, &str)], mut spacing: Spacing) -> Result<Drawn, Fault> {
+pub(crate) fn loosened(d: &Def, notes: &[(Option<usize>, &str)], mut spacing: Spacing) -> Result<Drawn, Miss> {
     // Drawn from its program alone, so a drawing laid out again is the same.
     let (d, perm) = crate::model::canonical_def(d);
     let mut notes: Vec<(Option<usize>, &str)> = notes.iter().map(|&(n, t)| (n.map(|i| perm[i]), t)).collect();
@@ -257,7 +248,7 @@ pub(crate) fn loosened(d: &Def, notes: &[(Option<usize>, &str)], mut spacing: Sp
     loop {
         match definition(&d, &notes, spacing) {
             // A wider spacing only lengthens a wire whose search gave up.
-            Err(Fault::NoPath) if tries < 2 => {
+            Err(Miss::NoPath) if tries < 2 => {
                 tries += 1;
                 spacing = spacing.wider();
             }
@@ -284,7 +275,7 @@ fn to_top<'a>(notes: &[(Option<usize>, &'a str)], moved: impl Fn(usize) -> bool)
 
 /// Draws one definition. Each note is a comment's text and the node of
 /// the body it describes, if any.
-fn definition(d: &Def, all_notes: &[(Option<usize>, &str)], spacing: Spacing) -> Result<Drawn, Fault> {
+fn definition(d: &Def, all_notes: &[(Option<usize>, &str)], spacing: Spacing) -> Result<Drawn, Miss> {
     let name_w = d.inputs.iter().map(|s| char_width(s)).max().unwrap_or(0);
     let reach = if d.inputs.is_empty() { 1 } else { 2 + name_w + 1 };
     let beside: Vec<(usize, &str)> = all_notes.iter().filter_map(|&(node, t)| node.map(|n| (n, t))).collect();
@@ -311,23 +302,8 @@ fn definition(d: &Def, all_notes: &[(Option<usize>, &str)], spacing: Spacing) ->
         flush: Vec::new(),
     };
     let cv = &mut b.canvas;
-    // The box.
-    cv.put(Pos::new(0, 0), '╭');
-    cv.put(Pos::new(0, width), '╮');
-    cv.put(Pos::new(height - 1, 0), '╰');
-    cv.put(Pos::new(height - 1, width), '╯');
-    for c in 1..width {
-        cv.put(Pos::new(0, c), '─');
-        cv.put(Pos::new(height - 1, c), '─');
-    }
-    for r in 1..height - 1 {
-        cv.put(Pos::new(r, 0), '│');
-        cv.put(Pos::new(r, width), '│');
-    }
-    let title = format!(" ·{} ", d.name);
-    for (i, ch) in title.chars().enumerate() {
-        cv.put(Pos::new(0, 2 + i), ch);
-    }
+    cv.frame(Pos::new(0, 0), Pos::new(height - 1, width), ['╭', '╮', '╰', '╯']);
+    cv.write(Pos::new(0, 2), &format!(" ·{} ", d.name));
     for (i, note) in notes.iter().enumerate() {
         cv.text(Pos::new(2 + i, 2), note);
     }
@@ -459,14 +435,7 @@ impl Builder {
     fn node_box(&mut self, p: Pos, width: usize, height: usize, word: &str, ins: usize, outs: usize) {
         let cv = &mut self.canvas;
         let (r0, c0, r1, c1) = (p.row, p.col, p.row + height - 1, p.col + width - 1);
-        cv.put(Pos::new(r0, c0), '┌');
-        cv.put(Pos::new(r0, c1), '┐');
-        cv.put(Pos::new(r1, c0), '└');
-        cv.put(Pos::new(r1, c1), '┘');
-        for c in c0 + 1..c1 {
-            cv.put(Pos::new(r0, c), '─');
-            cv.put(Pos::new(r1, c), '─');
-        }
+        cv.frame(Pos::new(r0, c0), Pos::new(r1, c1), ['┌', '┐', '└', '┘']);
         for r in r0 + 1..r1 {
             let k = r - r0 - 1;
             cv.put(Pos::new(r, c0), if k < ins { '▶' } else { '│' });
@@ -477,9 +446,7 @@ impl Builder {
                 cv.put(Pos::new(r, c), ' ');
             }
         }
-        for (i, ch) in word.chars().enumerate() {
-            cv.put(Pos::new(r0 + 1, c0 + 2 + i), ch);
-        }
+        cv.write(Pos::new(r0 + 1, c0 + 2), word);
     }
 
     /// Paints a switch at `p` and lays out its arms. Returns its outputs'
@@ -495,23 +462,9 @@ impl Builder {
         let (r0, c0, r1, c1) = (p.row, p.col, p.row + s.height - 1, p.col + s.width);
         {
             let cv = &mut self.canvas;
-            cv.put(Pos::new(r0, c0), '┌');
-            cv.put(Pos::new(r0, c1), '┐');
-            cv.put(Pos::new(r1, c0), '└');
-            cv.put(Pos::new(r1, c1), '┘');
-            for c in c0 + 1..c1 {
-                cv.put(Pos::new(r0, c), '─');
-                cv.put(Pos::new(r1, c), '─');
-            }
-            for r in r0 + 1..r1 {
-                cv.put(Pos::new(r, c0), '│');
-                cv.put(Pos::new(r, c1), '│');
-            }
+            cv.frame(Pos::new(r0, c0), Pos::new(r1, c1), ['┌', '┐', '└', '┘']);
             if let Some((g, _)) = &arms[0].guard {
-                let title = format!(" {g} ");
-                for (i, ch) in title.chars().enumerate() {
-                    cv.put(Pos::new(r0, c0 + 2 + i), ch);
-                }
+                cv.write(Pos::new(r0, c0 + 2), &format!(" {g} "));
             }
             cv.put(Pos::new(r0, c0 + s.sel), '▼');
         }
@@ -527,10 +480,7 @@ impl Builder {
                     cv.put(Pos::new(d, c), '┄');
                 }
                 if let Some((g, _)) = &arms[a].guard {
-                    let title = format!(" {g} ");
-                    for (i, ch) in title.chars().enumerate() {
-                        cv.put(Pos::new(d, c0 + 2 + i), ch);
-                    }
+                    cv.write(Pos::new(d, c0 + 2), &format!(" {g} "));
                 }
             }
             let id = self.next_scope;
@@ -565,7 +515,7 @@ impl Builder {
 
     /// Routes every queued wire: straight ones first, then the rest by
     /// length.
-    fn wire(&mut self) -> Result<(), Fault> {
+    fn wire(&mut self) -> Result<(), Miss> {
         let mut jobs = std::mem::take(&mut self.jobs);
         // Reserve each wire's first cell and every arrowhead's approach.
         for j in &jobs {
@@ -573,7 +523,7 @@ impl Builder {
                 self.canvas.occ[p.row][p.col] = Occ::Wire { net: j.net, dirs: W, forced: true };
             }
             for &(p, d) in &j.sinks {
-                self.canvas.occ[p.row][p.col] = Occ::Wire { net: j.net, dirs: bit(d), forced: true };
+                self.canvas.occ[p.row][p.col] = Occ::Wire { net: j.net, dirs: d.bit(), forced: true };
             }
         }
         let span = |j: &Job| -> (usize, usize) {
@@ -601,11 +551,11 @@ impl Builder {
             }
             match failed {
                 None => break,
-                Some((_, fault)) if attempt == RETRIES || (gave_up && matches!(fault, Fault::GaveUp)) => {
+                Some((_, fault)) if attempt == RETRIES || (gave_up && matches!(fault, Miss::GaveUp)) => {
                     return Err(fault);
                 }
                 Some((k, fault)) => {
-                    gave_up |= matches!(fault, Fault::GaveUp);
+                    gave_up |= matches!(fault, Miss::GaveUp);
                     self.canvas.occ = reserved.clone();
                     first.retain(|&f| f != k);
                     first.insert(0, k);
@@ -624,7 +574,7 @@ impl Builder {
         Ok(())
     }
 
-    fn route(&mut self, j: &Job) -> Result<(), Fault> {
+    fn route(&mut self, j: &Job) -> Result<(), Miss> {
         // A branch level with the source goes first, straight. Otherwise
         // the one that reaches farthest from the source's row goes first,
         // as a spine for the others to join. If the others can't join it,
@@ -639,7 +589,7 @@ impl Builder {
         let mut back = far.clone();
         back.reverse();
         let saved = self.canvas.occ.clone();
-        let mut fault = Fault::NoPath;
+        let mut fault = Miss::NoPath;
         for (i, sinks) in [far, near, back].iter().enumerate() {
             if i > 0 && sinks.len() < 2 {
                 break;
@@ -648,9 +598,9 @@ impl Builder {
                 Ok(()) => return Ok(()),
                 // Another order would search as far again; the rip-up in
                 // `wire` tries once more.
-                Err(Fault::GaveUp) => {
+                Err(Miss::GaveUp) => {
                     self.canvas.occ = saved;
-                    return Err(Fault::GaveUp);
+                    return Err(Miss::GaveUp);
                 }
                 Err(f) => {
                     self.canvas.occ = saved.clone();
@@ -662,11 +612,11 @@ impl Builder {
     }
 
     /// Routes `j`'s branches to its sinks in the order given.
-    fn route_in(&mut self, j: &Job, sinks: &[(Pos, Dir)]) -> Result<(), Fault> {
+    fn route_in(&mut self, j: &Job, sinks: &[(Pos, Dir)]) -> Result<(), Miss> {
         let mut have_trunk = false;
         for &(start, toward) in sinks {
             if start == j.source {
-                self.add_dirs(start, j.net, W | bit(toward));
+                self.add_dirs(start, j.net, W | toward.bit());
                 have_trunk = true;
                 continue;
             }
@@ -699,7 +649,7 @@ impl Builder {
                     &[start, j.source],
                 )
             })?;
-            self.add_dirs(start, j.net, bit(toward));
+            self.add_dirs(start, j.net, toward.bit());
             self.lay(&found.path, j.net);
             if to_source {
                 self.add_dirs(j.source, j.net, W);
@@ -719,8 +669,8 @@ impl Builder {
     fn lay(&mut self, path: &[Pos], net: usize) {
         for w in path.windows(2) {
             let d = shawline_route::toward(w[0], w[1]);
-            self.add_dirs(w[0], net, bit(d));
-            self.add_dirs(w[1], net, bit(d.opposite()));
+            self.add_dirs(w[0], net, d.bit());
+            self.add_dirs(w[1], net, d.opposite().bit());
         }
     }
 
@@ -826,10 +776,10 @@ impl Terrain for Ground<'_> {
                 // A straight cell or a corner gains a third arm: a tee.
                 // Beside another tee it reads as a crossing, so it costs
                 // more there.
-                let arm = bit(heading.opposite());
+                let arm = heading.opposite().bit();
                 if dirs.count_ones() == 2 && dirs & arm == 0 {
                     let crowded = Dir::ALL.iter().any(|&d| {
-                        dirs & bit(d) != 0
+                        dirs & d.bit() != 0
                             && p.step(d).is_some_and(|q| {
                                 q.row < self.canvas.rows()
                                     && q.col < self.canvas.cols()
