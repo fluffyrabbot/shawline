@@ -29,7 +29,7 @@ const MAX_PORTS: u16 = 16;
 /// One wire cut, named by what it meets, so it names the same wire on
 /// each sheet a cut before it leaves.
 #[derive(Clone, Copy, Debug)]
-enum Cut {
+pub(crate) enum Cut {
     /// The branch reaching a sink; a merged output's whole wire with its
     /// last sink.
     Branch(Sink),
@@ -42,7 +42,7 @@ enum Cut {
 
 impl Cut {
     /// Checks that the cut strands no inline node on `model`.
-    fn allowed(self, model: &Model, at: Pos) -> Result<(), Refusal> {
+    pub(crate) fn allowed(self, model: &Model, at: Pos) -> Result<(), Refusal> {
         let (into, from) = match self {
             Cut::Branch(sink) => {
                 if let Some(t) = model.inline_after(sink.at).filter(|_| sink.free) {
@@ -64,7 +64,7 @@ impl Cut {
     }
 
     /// Makes the cut on `canvas`, a copy of `model`'s sheet.
-    fn draw(self, canvas: &mut Canvas, model: &Model) {
+    pub(crate) fn draw(self, canvas: &mut Canvas, model: &Model) {
         match self {
             Cut::Branch(sink) => {
                 let Some(w) = model.wire_of(sink.term()) else { return };
@@ -96,7 +96,7 @@ impl Cut {
     }
 
     /// Declares the cut in `expected`, the structure of `model`'s sheet.
-    fn declare(self, expected: &mut Structure, model: &Model) {
+    pub(crate) fn declare(self, expected: &mut Structure, model: &Model) {
         match self {
             Cut::Branch(sink) => {
                 let (Some(w), Some(term)) = (model.wire_of(sink.term()), model.named(sink.term())) else { return };

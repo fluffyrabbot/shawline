@@ -25,6 +25,7 @@ use shawline_vm::builtin::{Builtin, EMPTY_LIST_NAME};
 use shawline_vm::bytecode::Prim;
 
 use crate::canon::{Sheets, tidy};
+use crate::clearing::Cut;
 use crate::BoxKind;
 use crate::model::{Model, Sink, Source, Term, no_sink, no_source};
 use shawline_route::{BEND, BUDGET, CLEARANCE, Cell, Found, LATE, Miss, Start, TEE, TEE_AT, Terrain, toward};
@@ -208,43 +209,16 @@ pub(crate) fn disconnect(doc: &Doc, to: Pos) -> Result<Doc, Refusal> {
     let (grid, diagram) = sheets.canon();
     let model = Model::new(grid, diagram);
     let sink = model.sink(sink).map_err(here(to))?;
-    let w = model
-        .wire_of(sink.term())
-        .ok_or_else(|| Refusal::new(to, RefusalKind::Target, "no wire reaches this arrowhead"))?;
-    let mut canvas = Canvas::new(grid);
+    if model.wire_of(sink.term()).is_none() {
+        return Err(Refusal::new(to, RefusalKind::Target, "no wire reaches this arrowhead"));
+    }
+    let cut = Cut::Branch(sink);
+    cut.allowed(&model, to)?;
     let mut expected = Structure::of(grid, diagram);
-    let term = model.named(sink.term()).expect("a sink is a port or an inline node's input");
-    cut_sink(&mut canvas, &model, &mut expected, w, &sink, term).map_err(here(to))?;
+    cut.declare(&mut expected, &model);
+    let mut canvas = Canvas::new(grid);
+    cut.draw(&mut canvas, &model);
     finish(canvas.render(), diagram, to, "the wire can't be cut here", |map| expected.relabel(map))
-}
-
-/// Cuts the branch of wire `w` reaching `sink` (named `term` in
-/// `expected`), and declares it. Refused where an inline node would lose
-/// its input or its last output branch. A merged output's wire goes whole
-/// with its last sink, stubs and all.
-pub(crate) fn cut_sink(
-    canvas: &mut Canvas,
-    model: &Model,
-    expected: &mut Structure,
-    w: usize,
-    sink: &Sink,
-    term: shawline_shape::structure::Term,
-) -> Result<(), Refusal> {
-    if let Some(t) = model.inline_after(sink.at).filter(|_| sink.free) {
-        return Err(model.strands(sink.at, t));
-    }
-    let last = model.sink_count(w) <= 1;
-    if last && let Some(t) = model.inline_ends(w).1 {
-        return Err(model.strands(sink.at, t));
-    }
-    if last && model.source_count(w) > 1 {
-        erase_wire(canvas, model, w);
-        expected.remove_wire(term);
-    } else {
-        cut_branch(canvas, model, w, sink);
-        expected.disconnect(term);
-    }
-    Ok(())
 }
 
 pub(crate) fn remove_node(doc: &Doc, corner: Pos) -> Result<Doc, Refusal> {
