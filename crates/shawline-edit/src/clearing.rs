@@ -16,11 +16,11 @@ use shawline_shape::structure::{Across, Mapping, PortPart, Routing, Structure};
 use shawline_shape::{Diagram, EndKind, PortKind, TextKind};
 
 use crate::canon::Sheets;
-use crate::cut::render;
-use crate::drawing::{is_word, items, put, renumber, rows, settle};
+use crate::drawing::{is_word, items, renumber, settle};
 use crate::mapped::{self, Read};
 use crate::model::{Model, Sink, Term};
-use crate::wiring::{Canvas, cut_branch, cut_end, erase_wire, node_rect, read};
+use crate::sheet::Canvas;
+use crate::wiring::{cut_branch, cut_end, erase_wire, node_rect, read};
 use crate::{BoxKind, Edited, Refusal, RefusalKind};
 
 /// The most ports a node box holds on one side, as `place_node` draws.
@@ -300,19 +300,19 @@ fn remove_port_alone(doc: &Doc, at: Pos) -> Result<Edited, Refusal> {
     let mut expected = Structure::of(grid, diagram);
     let cut = cut_all(sheets.doc(), &cuts, &mut expected, at)?;
     let (g, _) = read(&cut);
-    let mut lines = rows(g);
+    let mut lines = Canvas::new(g);
     let line = if port.side.is_horizontal() { '│' } else { '─' };
-    put(&mut lines, port.pos, line);
+    lines.set(port.pos, line);
     if let Some(t) = name {
         for p in diagram.texts[t].cells() {
-            put(&mut lines, p, ' ');
+            lines.set(p, ' ');
         }
     }
     // The port goes from its box, and the ports after it move up one.
     expected.boxes[b].ports.remove(k);
     renumber(&mut expected, b, |j| if j > k { j - 1 } else { j });
     let what = "the port can't be removed";
-    check(&sheets, render(&lines), at, what, expected, Some)
+    check(&sheets, lines.render(), at, what, expected, Some)
 }
 
 /// Checks a removal's result against `expected`, the canonical input's
@@ -367,16 +367,16 @@ pub(crate) fn remove_arm(doc: &Doc, at: Pos) -> Result<Edited, Refusal> {
     }
     let cut = cut_all(sheets.doc(), &cuts, &mut expected, at)?;
     let (g, _) = read(&cut);
-    let mut lines = rows(g);
+    let mut lines = Canvas::new(g);
     for r in arm.top..=arm.bottom {
         for c in arm.left..=arm.right {
-            put(&mut lines, Pos::new(r, c), ' ');
+            lines.set(Pos::new(r, c), ' ');
         }
     }
-    put(&mut lines, Pos::new(row, rect.left), '│');
-    put(&mut lines, Pos::new(row, rect.right), '│');
+    lines.set(Pos::new(row, rect.left), '│');
+    lines.set(Pos::new(row, rect.right), '│');
     for &(_, p) in &ports {
-        put(&mut lines, p.pos, '│');
+        lines.set(p.pos, '│');
     }
     expected.boxes[b].dividers.remove(i);
     let gone: Vec<usize> = ports.iter().map(|&(k, _)| k).collect();
@@ -386,7 +386,7 @@ pub(crate) fn remove_arm(doc: &Doc, at: Pos) -> Result<Edited, Refusal> {
     renumber(&mut expected, b, |j| j - gone.iter().filter(|&&k| k < j).count());
     let what = "the arm can't be removed";
     let kept = move |p: Pos| (!arm.contains(p)).then_some(p);
-    check(&sheets, render(&lines), at, what, expected, kept)
+    check(&sheets, lines.render(), at, what, expected, kept)
 }
 
 // ---------------------------------------------------------------------------
@@ -414,16 +414,16 @@ pub(crate) fn remove_box(doc: &Doc, corner: Pos) -> Result<Edited, Refusal> {
     }
     let cut = cut_all(sheets.doc(), &cuts, &mut expected, corner)?;
     let (g, _) = read(&cut);
-    let mut lines = rows(g);
+    let mut lines = Canvas::new(g);
     for r in rect.top..=rect.bottom {
         for c in rect.left..=rect.right {
-            put(&mut lines, Pos::new(r, c), ' ');
+            lines.set(Pos::new(r, c), ' ');
         }
     }
     let what = "the box can't be removed";
     if kind != BoxKind::Definition {
         let kept = move |p: Pos| (!rect.contains(p)).then_some(p);
-        return check(&sheets, render(&lines), corner, what, expected, kept);
+        return check(&sheets, lines.render(), corner, what, expected, kept);
     }
     // A definition's output names go with it, and its rows close up.
     for p in &shape.ports {
@@ -431,7 +431,7 @@ pub(crate) fn remove_box(doc: &Doc, corner: Pos) -> Result<Edited, Refusal> {
             && let Some(t) = crate::sheet::across(grid, model.diagram, p.pos, Dir::E).1
         {
             for c in diagram.texts[t].cells() {
-                put(&mut lines, c, ' ');
+                lines.set(c, ' ');
             }
         }
     }
@@ -444,13 +444,13 @@ pub(crate) fn remove_box(doc: &Doc, corner: Pos) -> Result<Edited, Refusal> {
         (false, false) => (rect.top, rect.bottom),
     };
     let count = to - from + 1;
-    lines.drain(from..=to.min(lines.len().saturating_sub(1)));
+    lines.rows.drain(from..=to.min(lines.rows.len().saturating_sub(1)));
     let moved = move |p: Pos| match p.row {
         r if r < from => Some(p),
         r if r <= to => None,
         r => Some(Pos::new(r - count, p.col)),
     };
-    check(&sheets, render(&lines), corner, what, expected, moved)
+    check(&sheets, lines.render(), corner, what, expected, moved)
 }
 
 // ---------------------------------------------------------------------------

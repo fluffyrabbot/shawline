@@ -21,7 +21,7 @@ use shawline_shape::structure::{Routing, Structure};
 
 use crate::canon::Sheets;
 use crate::mapped::{self, Read};
-use crate::sheet::perimeter;
+use crate::sheet::{Canvas, perimeter};
 use crate::{Axis, Blockage, Edited, Insertion, Refusal, RefusalKind};
 
 /// The most rows or columns one edit inserts or deletes.
@@ -138,7 +138,7 @@ pub(crate) fn cut(doc: &Doc, i: Insertion, delete: bool) -> Result<(Edited, Cut)
             (sheet.cut_columns(&cut), cut)
         }
     };
-    let text = render(&rows);
+    let text = Canvas { rows }.render();
     let edited = check(&sheets, text, &cut).map_err(|why| refuse(RefusalKind::Blocked(Blockage::Spacing), why))?;
     Ok((edited, cut))
 }
@@ -171,16 +171,6 @@ pub(crate) fn codes(doc: &Doc) -> Vec<&'static str> {
         doc.diagnostics().iter().map(|d| d.code).filter(|c| !c.starts_with('L')).collect();
     codes.sort_unstable();
     codes
-}
-
-pub(crate) fn render(rows: &[Vec<char>]) -> String {
-    let mut out = String::new();
-    for row in rows {
-        let line: String = row.iter().collect();
-        out.push_str(line.trim_end());
-        out.push('\n');
-    }
-    out
 }
 
 /// The canonical sheet as a cut sees it.

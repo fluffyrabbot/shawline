@@ -14,10 +14,10 @@ use shawline_shape::{BoxStyle, Diagram, PortKind, Text, TextKind};
 use shawline_vm::builtin::EMPTY_LIST_NAME;
 
 use crate::canon::{Sheets, tidy};
-use crate::cut::render;
 use crate::mapped::{self, Read};
 use crate::model::Model;
 use crate::retext::token;
+use crate::sheet::Canvas;
 use crate::{Blockage, BoxKind, Edited, Refusal, RefusalKind, Remedy};
 
 /// Whether `word` is one Shavian word: Shavian letters only, so no namer
@@ -31,29 +31,6 @@ pub(crate) fn constant(content: &str) -> Option<Text> {
     token(content).filter(|t| {
         matches!(t.kind, TextKind::Number | TextKind::Literal) || (t.kind == TextKind::Word && t.content == EMPTY_LIST_NAME)
     })
-}
-
-/// The sheet's rows, to draw on.
-pub(crate) fn rows(grid: &Grid) -> Vec<Vec<char>> {
-    (0..grid.height()).map(|r| grid.row(r).to_vec()).collect()
-}
-
-pub(crate) fn put(rows: &mut Vec<Vec<char>>, p: Pos, ch: char) {
-    if rows.len() <= p.row {
-        rows.resize(p.row + 1, Vec::new());
-    }
-    let row = &mut rows[p.row];
-    if row.len() <= p.col {
-        row.resize(p.col + 1, ' ');
-    }
-    row[p.col] = ch;
-}
-
-/// Writes `line` from cell `at` eastward.
-pub(crate) fn write(rows: &mut Vec<Vec<char>>, at: Pos, line: &str) {
-    for (k, ch) in line.chars().enumerate() {
-        put(rows, Pos::new(at.row, at.col + k), ch);
-    }
 }
 
 /// A box's top border or divider: `left`, a rule with `title` in a gap
@@ -185,24 +162,24 @@ pub(crate) fn place_definition(doc: &Doc, rect: Rect, name: &str) -> Result<Edit
     let height = rect.bottom - rect.top;
     let below = items.iter().map(|&(first, _)| first).filter(|&first| first > rect.top).min();
     let shift = below.map_or(0, |first| (top + height + 2).saturating_sub(first));
-    let mut lines = rows(grid);
+    let mut lines = Canvas::new(grid);
     if let Some(first) = below {
         for _ in 0..shift {
-            lines.insert(first.min(lines.len()), Vec::new());
+            lines.rows.insert(first.min(lines.rows.len()), Vec::new());
         }
     }
     let new_rect = Rect { top, left: rect.left, bottom: top + height, right: rect.right };
     let width = rect.right - rect.left + 1;
     let title = format!("·{name}");
-    write(&mut lines, Pos::new(top, rect.left), &rule('╭', '─', Some(&title), '╮', width));
+    lines.write(Pos::new(top, rect.left), &rule('╭', '─', Some(&title), '╮', width));
     for row in top + 1..new_rect.bottom {
-        put(&mut lines, Pos::new(row, rect.left), '│');
-        put(&mut lines, Pos::new(row, rect.right), '│');
+        lines.set(Pos::new(row, rect.left), '│');
+        lines.set(Pos::new(row, rect.right), '│');
     }
-    write(&mut lines, Pos::new(new_rect.bottom, rect.left), &rule('╰', '─', None, '╯', width));
+    lines.write(Pos::new(new_rect.bottom, rect.left), &rule('╰', '─', None, '╯', width));
     let moved = move |p: Pos| Some(if below.is_some_and(|first| p.row >= first) { Pos::new(p.row + shift, p.col) } else { p });
     let what = "the definition can't go there";
-    settle(&sheets, render(&lines), at, what, Routing::Kept, by_cell(moved), |expected, _, new| {
+    settle(&sheets, lines.render(), at, what, Routing::Kept, by_cell(moved), |expected, _, new| {
         let b = new.1.boxes.iter().position(|b| b.rect == new_rect)?;
         let t = new.1.texts.iter().position(|t| t.pos == Pos::new(top, rect.left + 3))?;
         let part = BoxPart {
@@ -293,16 +270,16 @@ pub(crate) fn place_switch(doc: &Doc, rect: Rect, guard: Option<&str>) -> Result
     if !blank(grid, rect) || !blank(sheets.given().0, shown) {
         return Err(refuse(RefusalKind::Blocked(Blockage::NoRoom), "the switch would land on something; find a clear spot"));
     }
-    let mut lines = rows(grid);
+    let mut lines = Canvas::new(grid);
     let cells = rect.right - rect.left + 1;
-    write(&mut lines, corner, &rule('┌', '─', guard, '┐', cells));
+    lines.write(corner, &rule('┌', '─', guard, '┐', cells));
     for row in rect.top + 1..rect.bottom {
-        put(&mut lines, Pos::new(row, rect.left), '│');
-        put(&mut lines, Pos::new(row, rect.right), '│');
+        lines.set(Pos::new(row, rect.left), '│');
+        lines.set(Pos::new(row, rect.right), '│');
     }
-    write(&mut lines, Pos::new(rect.bottom, rect.left), &rule('└', '─', None, '┘', cells));
+    lines.write(Pos::new(rect.bottom, rect.left), &rule('└', '─', None, '┘', cells));
     let what = "the switch can't go there";
-    settle(&sheets, render(&lines), at, what, Routing::Kept, by_cell(Some), |expected, map, new| {
+    settle(&sheets, lines.render(), at, what, Routing::Kept, by_cell(Some), |expected, map, new| {
         let b = new.1.boxes.iter().position(|b| b.rect == rect)?;
         let parent = map.boxes[holder];
         let part = BoxPart {
@@ -389,7 +366,7 @@ pub(crate) fn add_port(doc: &Doc, at: Pos, name: Option<&str>) -> Result<Edited,
             _ => Err(refuse(RefusalKind::Target, "a node takes inputs on its left border and outputs on its right")),
         };
     }
-    let mut lines = rows(grid);
+    let mut lines = Canvas::new(grid);
     // The name's first cell, for a definition's port.
     let mut named: Option<(Pos, &str)> = None;
     let dir = match kind {
@@ -414,7 +391,7 @@ pub(crate) fn add_port(doc: &Doc, at: Pos, name: Option<&str>) -> Result<Edited,
                 let why = "there's no room for the port's name here; try another row";
                 return Err(refuse(RefusalKind::Blocked(Blockage::NoRoom), why));
             }
-            write(&mut lines, start, name);
+            lines.write(start, name);
             named = Some((start, name));
             Dir::E
         }
@@ -435,9 +412,9 @@ pub(crate) fn add_port(doc: &Doc, at: Pos, name: Option<&str>) -> Result<Edited,
             }
         }
     };
-    put(&mut lines, cell, if dir == Dir::S { '▼' } else { '▶' });
+    lines.set(cell, if dir == Dir::S { '▼' } else { '▶' });
     let what = "the port can't go here";
-    settle(&sheets, render(&lines), at, what, Routing::Kept, by_cell(Some), |expected, map, new| {
+    settle(&sheets, lines.render(), at, what, Routing::Kept, by_cell(Some), |expected, map, new| {
         let nb = map.boxes[b]?;
         let k = new.1.boxes[nb].ports.iter().position(|p| p.pos == cell)?;
         let meets = match named {
@@ -491,11 +468,11 @@ pub(crate) fn add_arm(doc: &Doc, at: Pos, guard: Option<&str>) -> Result<Edited,
     if guard.is_some_and(|g| width < g.chars().count() + 6) {
         return no_room("the switch is too narrow for this guard; widen the switch");
     }
-    let mut lines = rows(grid);
-    write(&mut lines, cell, &rule('├', '┄', guard, '┤', width));
+    let mut lines = Canvas::new(grid);
+    lines.write(cell, &rule('├', '┄', guard, '┤', width));
     let i = shape.dividers.iter().filter(|d| d.row < cell.row).count();
     let what = "the arm can't go here";
-    settle(&sheets, render(&lines), at, what, Routing::Kept, by_cell(Some), |expected, map, new| {
+    settle(&sheets, lines.render(), at, what, Routing::Kept, by_cell(Some), |expected, map, new| {
         let nb = map.boxes[b]?;
         insert_at(&mut expected.boxes[nb].dividers, i, guarded.is_some())?;
         if let Some(g) = guarded {

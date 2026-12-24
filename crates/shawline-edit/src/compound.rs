@@ -11,10 +11,10 @@ use shawline_shape::TextKind;
 use shawline_vm::builtin::EMPTY_LIST_NAME;
 
 use crate::canon::Sheets;
-use crate::cut::render;
 use crate::mapped::{self, compose};
 use crate::model::{Model, no_sink, no_source};
 use crate::retext::token;
+use crate::sheet::Canvas;
 use crate::wiring::node_rect;
 use crate::{Blockage, Edited, NewSource, Placed, Refusal, RefusalKind, connect, disconnect, place_node};
 
@@ -189,15 +189,9 @@ fn constant(canon: &Doc, sink: Pos, end: usize, content: &str) -> Option<(Edited
     if !diagram.boxes.iter().any(|b| b.rect.interior_contains(before) && b.rect.interior_contains(last)) {
         return None;
     }
-    let mut rows: Vec<Vec<char>> = (0..grid.height()).map(|r| grid.row(r).to_vec()).collect();
-    for (k, ch) in content.chars().enumerate() {
-        let line = &mut rows[row];
-        if line.len() <= start + k {
-            line.resize(start + k + 1, ' ');
-        }
-        line[start + k] = ch;
-    }
-    let drawn = Doc::new(render(&rows));
+    let mut lines = Canvas::new(grid);
+    lines.write(Pos::new(row, start), content);
+    let drawn = Doc::new(lines.render());
     let new = drawn.diagram()?;
     if new.texts.len() != diagram.texts.len() + 1 || new.boxes.len() != diagram.boxes.len() {
         return None;

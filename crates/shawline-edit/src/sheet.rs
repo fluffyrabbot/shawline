@@ -6,6 +6,49 @@ use shawline_grid::{Cells, Dir, Grid, Pos, Rect};
 use shawline_shape::stroke::{E, N, S, W};
 use shawline_shape::{Diagram, EndKind};
 
+/// The sheet's characters, edited in place.
+pub(crate) struct Canvas {
+    pub rows: Vec<Vec<char>>,
+}
+
+impl Canvas {
+    pub(crate) fn new(grid: &Grid) -> Self {
+        Self { rows: (0..grid.height()).map(|r| grid.row(r).to_vec()).collect() }
+    }
+
+    pub(crate) fn get(&self, p: Pos) -> char {
+        self.rows.get(p.row).and_then(|r| r.get(p.col)).copied().unwrap_or(' ')
+    }
+
+    pub(crate) fn set(&mut self, p: Pos, ch: char) {
+        if self.rows.len() <= p.row {
+            self.rows.resize(p.row + 1, Vec::new());
+        }
+        let row = &mut self.rows[p.row];
+        if row.len() <= p.col {
+            row.resize(p.col + 1, ' ');
+        }
+        row[p.col] = ch;
+    }
+
+    /// Writes `line` from cell `at` eastward.
+    pub(crate) fn write(&mut self, at: Pos, line: &str) {
+        for (k, ch) in line.chars().enumerate() {
+            self.set(Pos::new(at.row, at.col + k), ch);
+        }
+    }
+
+    pub(crate) fn render(&self) -> String {
+        let mut out = String::new();
+        for row in &self.rows {
+            let line: String = row.iter().collect();
+            out.push_str(line.trim_end());
+            out.push('\n');
+        }
+        out
+    }
+}
+
 /// Every cell of `r`'s border.
 pub(crate) fn perimeter(r: Rect) -> impl Iterator<Item = Pos> {
     let sides =

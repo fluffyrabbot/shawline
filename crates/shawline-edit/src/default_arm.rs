@@ -14,11 +14,12 @@ use shawline_shape::PortKind;
 use shawline_shape::structure::{End, PortPart, Routing, Structure, Term as Part};
 
 use crate::canon::{Sheets, tidy};
-use crate::cut::{self, render};
-use crate::drawing::{put, rows};
+use crate::cut;
+use crate::drawing::rule;
 use crate::mapped::{self, compose};
 use crate::model::{Model, Sink, Term};
-use crate::wiring::{Canvas, join, read};
+use crate::sheet::Canvas;
+use crate::wiring::{join, read};
 use crate::{Axis, BoxKind, Edited, Insertion, Refusal, RefusalKind};
 
 pub(crate) fn add_default_arm(doc: &Doc, corner: Pos) -> Result<Edited, Refusal> {
@@ -54,16 +55,12 @@ pub(crate) fn add_default_arm(doc: &Doc, corner: Pos) -> Result<Edited, Refusal>
     let firsts: Vec<Pos> = firsts.iter().map(|&p| cut.cell(p).expect("an insertion keeps every cell")).collect();
     let divider = rect.bottom;
     let ports: Vec<Pos> = (0..results).map(|k| Pos::new(divider + 1 + k, rect.right)).collect();
-    let mut lines = rows(grid1);
-    let width = rect.right - rect.left + 1;
-    let rule: String = std::iter::once('├').chain(std::iter::repeat_n('┄', width - 2)).chain(std::iter::once('┤')).collect();
-    for (j, ch) in rule.chars().enumerate() {
-        put(&mut lines, Pos::new(divider, rect.left + j), ch);
-    }
+    let mut lines = Canvas::new(grid1);
+    lines.write(Pos::new(divider, rect.left), &rule('├', '┄', None, '┤', rect.right - rect.left + 1));
     for &p in &ports {
-        put(&mut lines, p, '▶');
+        lines.set(p, '▶');
     }
-    let mut current = Doc::new(render(&lines));
+    let mut current = Doc::new(lines.render());
 
     // Each port's stub joins its ordinal's merge, one at a time, each on the
     // sheet the one before it left. An ordinal no wire leaves stays so.

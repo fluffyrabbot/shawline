@@ -28,47 +28,11 @@ use crate::canon::{Sheets, tidy};
 use crate::BoxKind;
 use crate::model::{Model, Sink, Source, Term, no_sink, no_source};
 use shawline_route::{BEND, BUDGET, CLEARANCE, Cell, Found, LATE, Miss, Start, TEE, TEE_AT, Terrain, toward};
-use crate::sheet::{glyph, keep_clear};
+use crate::sheet::{Canvas, glyph, keep_clear};
 use crate::{Blockage, Candidate, Placed, Refusal, RefusalKind, refusal_kind};
 
 /// The most ports `place_node` draws on one side.
 const MAX_PORTS: u16 = 16;
-
-/// The sheet's characters, edited in place.
-pub(crate) struct Canvas {
-    pub rows: Vec<Vec<char>>,
-}
-
-impl Canvas {
-    pub(crate) fn new(grid: &Grid) -> Self {
-        Self { rows: (0..grid.height()).map(|r| grid.row(r).to_vec()).collect() }
-    }
-
-    pub(crate) fn get(&self, p: Pos) -> char {
-        self.rows.get(p.row).and_then(|r| r.get(p.col)).copied().unwrap_or(' ')
-    }
-
-    pub(crate) fn set(&mut self, p: Pos, ch: char) {
-        if self.rows.len() <= p.row {
-            self.rows.resize(p.row + 1, Vec::new());
-        }
-        let row = &mut self.rows[p.row];
-        if row.len() <= p.col {
-            row.resize(p.col + 1, ' ');
-        }
-        row[p.col] = ch;
-    }
-
-    pub(crate) fn render(&self) -> String {
-        let mut out = String::new();
-        for row in &self.rows {
-            let line: String = row.iter().collect();
-            out.push_str(line.trim_end());
-            out.push('\n');
-        }
-        out
-    }
-}
 
 /// A refusal about the canonical sheet, pointed at the caller's cell `at`.
 pub(crate) fn here(at: Pos) -> impl Fn(Refusal) -> Refusal {

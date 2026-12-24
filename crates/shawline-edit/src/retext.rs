@@ -16,10 +16,9 @@ use shawline_shape::{Diagram, PortKind, Text, TextKind, recognize};
 use shawline_vm::builtin::EMPTY_LIST_NAME;
 
 use crate::canon::Sheets;
-use crate::cut::render;
 use crate::mapped::{self, Read};
 use crate::model::Model;
-use crate::sheet::across;
+use crate::sheet::{Canvas, across};
 use crate::{BoxKind, Blockage, Edited, Refusal, RefusalKind, Remedy};
 
 /// What a text is to the sheet, which decides how it may change.
@@ -124,22 +123,6 @@ pub(crate) fn token(content: &str) -> Option<Text> {
     (whole && diagram.diagnostics.is_empty() && diagram.wires.is_empty()).then(|| text.clone())
 }
 
-/// The sheet's rows, to rewrite.
-fn rows(grid: &Grid) -> Vec<Vec<char>> {
-    (0..grid.height()).map(|r| grid.row(r).to_vec()).collect()
-}
-
-fn put(rows: &mut Vec<Vec<char>>, p: Pos, ch: char) {
-    if rows.len() <= p.row {
-        rows.resize(p.row + 1, Vec::new());
-    }
-    let row = &mut rows[p.row];
-    if row.len() <= p.col {
-        row.resize(p.col + 1, ' ');
-    }
-    row[p.col] = ch;
-}
-
 /// Whether the cell beside a text, in direction `dir` from it, lets it
 /// stand there: blank, or a stroke that doesn't reach toward it.
 fn clear_beside(grid: &Grid, diagram: &Diagram, model: &Model, p: Option<Pos>, dir: Dir) -> bool {
@@ -190,7 +173,7 @@ pub(crate) fn set_text(doc: &Doc, at: Pos, content: &str) -> Result<Edited, Refu
     let (row, start, end) = (old.pos.row, old.pos.col, old.pos.col + old.width - 1);
     let width = new.width;
     let at_row = |c: usize| Pos::new(row, c);
-    let mut lines = rows(grid);
+    let mut lines = Canvas::new(grid);
     let no_room = |what: &str| {
         let why = format!("there's no room for {what} here; move what's beside it");
         Refusal::new(at, RefusalKind::Blocked(Blockage::NoRoom), why)
@@ -206,7 +189,7 @@ pub(crate) fn set_text(doc: &Doc, at: Pos, content: &str) -> Result<Edited, Refu
             }
         }
         for c in start.min(first)..=end {
-            put(&mut lines, at_row(c), ' ');
+            lines.set(at_row(c), ' ');
         }
         first
     } else {
@@ -236,10 +219,10 @@ pub(crate) fn set_text(doc: &Doc, at: Pos, content: &str) -> Result<Edited, Refu
                     return Err(no_room("the longer text"));
                 }
                 for c in start..from.max(q) {
-                    put(&mut lines, at_row(c), ' ');
+                    lines.set(at_row(c), ' ');
                 }
                 for c in new_end + 2..q {
-                    put(&mut lines, at_row(c), line);
+                    lines.set(at_row(c), line);
                 }
             }
             None => {
@@ -250,16 +233,16 @@ pub(crate) fn set_text(doc: &Doc, at: Pos, content: &str) -> Result<Edited, Refu
                     }
                 }
                 for c in start..=end {
-                    put(&mut lines, at_row(c), ' ');
+                    lines.set(at_row(c), ' ');
                 }
             }
         }
         start
     };
     for (k, ch) in content.chars().enumerate() {
-        put(&mut lines, at_row(new_start + k), ch);
+        lines.set(at_row(new_start + k), ch);
     }
-    let result = Doc::new(render(&lines));
+    let result = Doc::new(lines.render());
     let moved = |p: Pos| if p == old.pos { Pos::new(row, new_start) } else { p };
     let edited = settle(&sheets, result, |p| Some(moved(p)), |expected, map| {
         if let Some(j) = map.texts[t] {
@@ -300,15 +283,15 @@ fn name_port(sheets: &Sheets, at: Pos, content: &str) -> Option<Result<Edited, R
         let why = "there's no room for the port's name here; move what's beside it";
         return Some(Err(refuse(RefusalKind::Blocked(Blockage::NoRoom), why)));
     }
-    let mut lines = rows(grid);
+    let mut lines = Canvas::new(grid);
     for (j, ch) in content.chars().enumerate() {
-        put(&mut lines, Pos::new(row, start + j), ch);
+        lines.set(Pos::new(row, start + j), ch);
     }
     let first = Pos::new(row, start);
     let index = diagram.texts.iter().filter(|t| t.pos < first).count();
     let owner = (port.side == Dir::W).then_some(b);
     let part = TextPart { kind: TextKind::Word, content: content.to_owned(), owner, title_of: None, divider_of: None };
-    let result = Doc::new(render(&lines));
+    let result = Doc::new(lines.render());
     let settled = settle(sheets, result, Some, |expected, map| {
         let nb = map.boxes[b].expect("a box keeps its place when a name is written");
         expected.boxes[nb].ports[k].meets = Across::Text(index);
@@ -407,11 +390,11 @@ pub(crate) fn place_text(doc: &Doc, at: Pos, content: &str) -> Result<Edited, Re
     if owner.is_none() && new.kind != TextKind::Comment {
         return Err(refuse(RefusalKind::Target, "outside the definitions, only ※ comments go"));
     }
-    let mut lines = rows(grid);
+    let mut lines = Canvas::new(grid);
     for (k, ch) in content.chars().enumerate() {
-        put(&mut lines, Pos::new(p.row, p.col + k), ch);
+        lines.set(Pos::new(p.row, p.col + k), ch);
     }
-    let result = Doc::new(render(&lines));
+    let result = Doc::new(lines.render());
     let index = diagram.texts.iter().filter(|t| t.pos < p).count();
     let part = TextPart { kind: new.kind, content: new.content.clone(), owner, title_of: None, divider_of: None };
     settle(&sheets, result, Some, |expected, map| {
@@ -460,11 +443,11 @@ pub(crate) fn remove_text(doc: &Doc, at: Pos) -> Result<Edited, Refusal> {
         None => (None, Doc::new(sheets.doc().text())),
     };
     let (grid, diagram_now) = mapped::read(&base);
-    let mut lines = rows(grid);
+    let mut lines = Canvas::new(grid);
     for c in text.cells() {
-        put(&mut lines, c, ' ');
+        lines.set(c, ' ');
     }
-    let result = crate::canon::tidy(Doc::new(render(&lines)))
+    let result = crate::canon::tidy(Doc::new(lines.render()))
         .map_err(|why| refuse(RefusalKind::Changed, &format!("the text can't be removed: {why}")))?;
     // Removing one text keeps every other part in its order, though
     // tidying may close up the blank lines it leaves.

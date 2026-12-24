@@ -9,10 +9,10 @@ use shawline_shape::BoxStyle;
 use shawline_shape::structure::{Routing, Structure};
 
 use crate::canon::Sheets;
-use crate::cut::render;
-use crate::drawing::{by_cell, put, rows, settle};
+use crate::drawing::{by_cell, settle};
 use crate::mapped;
 use crate::model::Model;
+use crate::sheet::Canvas;
 use crate::{Edited, Refusal, RefusalKind};
 
 pub(crate) fn restyle(doc: &Doc, corner: Pos, rounded: bool) -> Result<Edited, Refusal> {
@@ -31,15 +31,15 @@ pub(crate) fn restyle(doc: &Doc, corner: Pos, rounded: bool) -> Result<Edited, R
         Pos::new(r.bottom, r.right),
     ];
     let glyphs = if rounded { ['╭', '╮', '╰', '╯'] } else { ['┌', '┐', '└', '┘'] };
-    let mut lines = rows(grid);
+    let mut lines = Canvas::new(grid);
     for (home, ch) in homes.into_iter().zip(glyphs) {
         // A slipped corner is redrawn where it sits: moving it is `fix`'s.
         let cell = shape.slips.iter().find(|s| s.home == home).map_or(home, |s| s.at);
-        put(&mut lines, cell, ch);
+        lines.set(cell, ch);
     }
     let style = if rounded { BoxStyle::Rounded } else { BoxStyle::Square };
     let what = "the corners can't be redrawn";
-    settle(&sheets, render(&lines), corner, what, Routing::Kept, by_cell(Some), |expected, map, new| {
+    settle(&sheets, lines.render(), corner, what, Routing::Kept, by_cell(Some), |expected, map, new| {
         let nb = map.boxes[b]?;
         expected.boxes[nb].style = style;
         // A box's style is what its place diagnoses, so the codes may go.

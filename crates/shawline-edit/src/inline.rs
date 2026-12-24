@@ -15,11 +15,10 @@ use shawline_shape::TextKind;
 use shawline_shape::stroke::{E, W};
 
 use crate::canon::Sheets;
-use crate::cut::render;
-use crate::drawing::{by_cell, is_word, put, rows, settle};
+use crate::drawing::{by_cell, is_word, settle};
 use crate::model::Model;
-use crate::sheet::across;
-use crate::wiring::{Canvas, finish};
+use crate::sheet::{Canvas, across};
+use crate::wiring::finish;
 use crate::{Blockage, Edited, Refusal, RefusalKind};
 
 pub(crate) fn place_inline(doc: &Doc, at: Pos, word: &str) -> Result<Edited, Refusal> {
@@ -47,13 +46,13 @@ pub(crate) fn place_inline(doc: &Doc, at: Pos, word: &str) -> Result<Edited, Ref
         let why = "the straight stretch of wire here is too short for the node; try a longer stretch";
         return Err(refuse(RefusalKind::Blocked(Blockage::NoRoom), why));
     };
-    let mut lines = rows(grid);
-    put(&mut lines, Pos::new(row, cell.col - 2), '▶');
-    put(&mut lines, Pos::new(row, cell.col - 1), ' ');
+    let mut lines = Canvas::new(grid);
+    lines.set(Pos::new(row, cell.col - 2), '▶');
+    lines.set(Pos::new(row, cell.col - 1), ' ');
     for (k, ch) in word.chars().enumerate() {
-        put(&mut lines, Pos::new(row, cell.col + k), ch);
+        lines.set(Pos::new(row, cell.col + k), ch);
     }
-    put(&mut lines, Pos::new(row, cell.col + n), ' ');
+    lines.set(Pos::new(row, cell.col + n), ' ');
 
     // The wire's ends on either side of the cut, and its tees and crossings.
     let input = Pos::new(row, *stretch.start());
@@ -71,7 +70,7 @@ pub(crate) fn place_inline(doc: &Doc, at: Pos, word: &str) -> Result<Edited, Ref
         .filter(|&b| diagram.boxes[b].rect.interior_contains(cell))
         .min_by_key(|&b| diagram.boxes[b].rect.area());
     let what = "the inline node can't go here";
-    settle(&sheets, render(&lines), at, what, Routing::Kept, by_cell(Some), |expected, map, new| {
+    settle(&sheets, lines.render(), at, what, Routing::Kept, by_cell(Some), |expected, map, new| {
         let t = new.1.texts.iter().position(|t| t.pos == cell)?;
         let carry = |term: Term| -> Option<Term> {
             let end = match term.end {

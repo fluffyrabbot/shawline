@@ -12,7 +12,8 @@ use shawline_shape::structure::{Mapping, Part, Routing, Structure, WirePart};
 
 use crate::canon::tidy;
 use crate::model::{Model, Source, Term};
-use crate::wiring::{Canvas, read};
+use crate::sheet::Canvas;
+use crate::wiring::read;
 use crate::{Blockage, Refusal, RefusalKind};
 
 /// How far east of the switch's border the run goes at least: two stub

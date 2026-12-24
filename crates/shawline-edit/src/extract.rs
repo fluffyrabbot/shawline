@@ -27,12 +27,12 @@ use shawline_shape::structure::Mapping;
 
 use crate::canon::{Sheets, tidy};
 use crate::clearing::Rebox;
-use crate::cut::{codes, render};
-use crate::drawing::{is_word, items, put, rows, rule, write};
+use crate::cut::codes;
+use crate::drawing::{is_word, items, rule};
 use crate::mapped::{self, Read};
 use crate::model::{Model, Scope, Sink, Term};
-use crate::sheet::{across, glyph};
-use crate::wiring::{Canvas, cut_branch, erase_wire, node_rect, read};
+use crate::sheet::{Canvas, across, glyph};
+use crate::wiring::{cut_branch, erase_wire, node_rect, read};
 use crate::{BoxKind, Blockage, Edited, Extracted, PORT_NAMES, Refusal, RefusalKind, connect, place_node};
 
 /// Wire cells between the input names and the pick, and between the pick
@@ -460,21 +460,21 @@ impl InRow {
             let why = "the call has no room in this row; move what's beside the selection";
             return Err(Refusal::new(at, RefusalKind::Blocked(Blockage::NoRoom), why));
         }
-        let mut lines = rows(grid);
+        let mut lines = Canvas::new(grid);
         let width = right - left + 1;
-        write(&mut lines, self.corner, &rule('┌', '─', None, '┐', width));
-        write(&mut lines, Pos::new(row + 1, left), &rule('└', '─', None, '┘', width));
+        lines.write(self.corner, &rule('┌', '─', None, '┐', width));
+        lines.write(Pos::new(row + 1, left), &rule('└', '─', None, '┘', width));
         for col in left..=right {
-            put(&mut lines, Pos::new(row, col), ' ');
+            lines.set(Pos::new(row, col), ' ');
         }
-        put(&mut lines, Pos::new(row, left), if self.inline { '▶' } else { '│' });
-        write(&mut lines, Pos::new(row, left + 2), name);
-        put(&mut lines, Pos::new(row, right), '├');
+        lines.set(Pos::new(row, left), if self.inline { '▶' } else { '│' });
+        lines.write(Pos::new(row, left + 2), name);
+        lines.set(Pos::new(row, right), '├');
         for col in right + 1..self.wire {
-            put(&mut lines, Pos::new(row, col), '─');
+            lines.set(Pos::new(row, col), '─');
         }
         let changed = |why: &str| Refusal::new(at, RefusalKind::Changed, format!("the call can't be drawn here: {why}"));
-        let drawn = tidy(Doc::new(render(&lines))).map_err(changed)?;
+        let drawn = tidy(Doc::new(lines.render())).map_err(changed)?;
         let map = mapped::map(sheets.canon(), mapped::read(&drawn), Some);
         Ok(Edited { doc: drawn, map, tidied: false })
     }
@@ -682,23 +682,23 @@ impl Definition {
         let no_room = |why: &str| Refusal::new(at, RefusalKind::Blocked(Blockage::NoRoom), why);
         let (grid, diagram) = (model.grid, model.diagram);
         let (top, bottom, right) = (self.top, self.bottom, self.right);
-        let mut lines = rows(read(base).0);
-        write(&mut lines, Pos::new(top, 0), &rule('╭', '─', Some(&self.title), '╮', right + 1));
+        let mut lines = Canvas::new(read(base).0);
+        lines.write(Pos::new(top, 0), &rule('╭', '─', Some(&self.title), '╮', right + 1));
         for row in top + 1..bottom {
-            put(&mut lines, Pos::new(row, 0), '│');
-            put(&mut lines, Pos::new(row, right), '│');
+            lines.set(Pos::new(row, 0), '│');
+            lines.set(Pos::new(row, right), '│');
         }
-        write(&mut lines, Pos::new(bottom, 0), &rule('╰', '─', None, '╯', right + 1));
+        lines.write(Pos::new(bottom, 0), &rule('╰', '─', None, '╯', right + 1));
         for (name, &row) in names.inputs.iter().zip(&self.inputs) {
-            put(&mut lines, Pos::new(row, 0), '▶');
-            write(&mut lines, Pos::new(row, 2), name);
+            lines.set(Pos::new(row, 0), '▶');
+            lines.write(Pos::new(row, 2), name);
         }
         for (name, &row) in names.outputs.iter().zip(&self.outputs) {
-            put(&mut lines, Pos::new(row, right), '▶');
-            write(&mut lines, Pos::new(row, right + 2), name);
+            lines.set(Pos::new(row, right), '▶');
+            lines.write(Pos::new(row, right + 2), name);
         }
         for p in pick.cells(diagram) {
-            put(&mut lines, self.place(p), grid.get(p));
+            lines.set(self.place(p), grid.get(p));
         }
         for &w in &flows.internal {
             let wire = &diagram.wires[w];
@@ -708,16 +708,15 @@ impl Definition {
                 }
                 // A crossing with a wire that stays behind keeps only this one's line.
                 let crossing = diagram.strokes.get(p).is_some_and(|s| s.kind == Kind::Crossing);
-                put(&mut lines, self.place(p), if crossing { glyph(links) } else { grid.get(p) });
+                lines.set(self.place(p), if crossing { glyph(links) } else { grid.get(p) });
             }
         }
         // An inline node's wires across the edge run straight, so it stays one.
-        let blank = |lines: &Vec<Vec<char>>, p: Pos| lines.get(p.row).and_then(|r| r.get(p.col)).is_none_or(|&c| c == ' ');
-        let straight = |lines: &mut Vec<Vec<char>>, row: usize, from: usize, to: usize| -> Result<(), Refusal> {
-            if from > to || !(from..=to).all(|col| blank(lines, Pos::new(row, col))) {
+        let straight = |lines: &mut Canvas, row: usize, from: usize, to: usize| -> Result<(), Refusal> {
+            if from > to || !(from..=to).all(|col| lines.get(Pos::new(row, col)) == ' ') {
                 return Err(no_room("an inline node's wire can't run straight to its port; extract it with fewer parts"));
             }
-            (from..=to).for_each(|col| put(lines, Pos::new(row, col), '─'));
+            (from..=to).for_each(|col| lines.set(Pos::new(row, col), '─'));
             Ok(())
         };
         let inline_word = |p: Pos| model.text_at(p).filter(|&t| pick.inline.iter().any(|&(u, _)| u == t));
@@ -735,7 +734,7 @@ impl Definition {
                 straights.insert(flow.source);
             }
         }
-        let drawn = Doc::new(render(&lines));
+        let drawn = Doc::new(lines.render());
         if drawn.formatted() != Some(drawn.text()) {
             let why = "the new definition wouldn't be tidy as drawn; extract fewer parts";
             return Err(Refusal::new(at, RefusalKind::Changed, why));
