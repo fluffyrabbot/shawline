@@ -268,7 +268,6 @@ impl Work {
 
 struct Mover<'a> {
     grid: &'a Grid,
-    rect: Rect,
     work: Work,
     ends: Vec<End>,
     /// Where routes may run: the parent's interior, or the arm of a switch.
@@ -510,7 +509,7 @@ impl<'a> Mover<'a> {
                     .collect()
             });
         }
-        Ok(Mover { grid, rect, work, ends, region, blocked, footprint, wires })
+        Ok(Mover { grid, work, ends, region, blocked, footprint, wires })
     }
 
     /// [`reshape`]'s sheet: the box lifted and `cells` put down in its
@@ -657,7 +656,7 @@ impl<'a> Mover<'a> {
                 diagram.wires[e.wire].cells.iter().copied().filter(|p| !erased.contains(p)).collect()
             });
         }
-        Ok(Mover { grid, rect, work, ends, region, blocked, footprint, wires })
+        Ok(Mover { grid, work, ends, region, blocked, footprint, wires })
     }
 
     /// Routes every end, trying the ports in order and in reverse, and keeps
@@ -688,14 +687,9 @@ impl<'a> Mover<'a> {
             }
         }
         let Some((_, work)) = best else {
-            let corner = Pos::new(self.rect.top, self.rect.left);
-            let Some((end, miss)) = failure.map(|(i, miss)| (&self.ends[i], miss)) else {
-                return Err(Refusal::new(
-                    corner,
-                    RefusalKind::Blocked(Blockage::NoRoom),
-                    "no free path for a wire; try a shorter move",
-                ));
-            };
+            // Each order either drew or failed.
+            let (i, miss) = failure.expect("an order that didn't draw failed");
+            let end = &self.ends[i];
             let reason = match (miss, &end.chain.open) {
                 (Miss::GaveUp, _) => {
                     "the search for a path for the wire at this port gave up; try a shorter move".to_owned()
