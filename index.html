@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Shawline Studio</title>
   <meta name="description" content="A dataflow programming language you draw.">
-  <link rel="preload" href="assets/ce2a20b32b3b/ShawlineMono.ttf" as="font" type="font/ttf" crossorigin>
-  <link rel="stylesheet" href="assets/ce2a20b32b3b/style.css">
+  <link rel="preload" href="assets/319feb065ef7/ShawlineMono.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="stylesheet" href="assets/319feb065ef7/style.css">
   <script>
     // Set the theme before first paint so the page never flashes. Reading
     // storage throws where it is disabled.
@@ -17,7 +17,7 @@
         theme ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
     }
   </script>
-  <script type="module" src="assets/ce2a20b32b3b/app.js"></script>
+  <script type="module" src="assets/319feb065ef7/app.js"></script>
 </head>
 <body>
   <header>
@@ -128,6 +128,8 @@
         <span class="spacer"></span>
         <span id="note" class="meta" role="status">Loading…</span>
         <button type="button" id="format" class="quiet" title="Redraw in canonical form">Format</button>
+        <button type="button" id="tidy" class="quiet"
+          title="Draw the whole sheet afresh by automatic layout; the program stays the same. Hover to see it drawn (T in the drawing)">Tidy</button>
         <button type="button" id="run" class="primary" title="Run ·𐑥𐑱𐑯, the main definition (Ctrl+Enter)"
           data-plain-title="Run ·𐑥𐑱𐑯, the main definition (Ctrl+Enter)">Run</button>
       </div>

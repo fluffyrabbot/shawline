@@ -170,6 +170,50 @@ export class Doc {
         return ret;
     }
     /**
+     * The sheet as a poster on `paper` (`shawline_render::poster`): an
+     * SVG whose width and height are in millimetres, titled with
+     * [`Doc::definition_names`], in the light or dark theme, and with the
+     * drawing's gloss strips when `gloss`. `paper` is `"a4"`, `"a3"` or
+     * `"letter"`; any other throws. `undefined` when the text has grid
+     * errors.
+     * @param {string} paper
+     * @param {boolean} dark
+     * @param {boolean} gloss
+     * @returns {string | undefined}
+     */
+    poster(paper, dark, gloss) {
+        const ptr0 = passStringToWasm0(paper, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.doc_poster(this.__wbg_ptr, ptr0, len0, dark, gloss);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        let v2;
+        if (ret[0] !== 0) {
+            v2 = getStringFromWasm0(ret[0], ret[1]).slice();
+            wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        }
+        return v2;
+    }
+    /**
+     * The width in millimetres [`Doc::poster`] draws one cell at with the
+     * same `paper` and `gloss` (`shawline_render::cell_mm`), for the
+     * warning below [`legible_cell_mm`]. Throws on an unknown `paper`;
+     * `undefined` when the text has grid errors.
+     * @param {string} paper
+     * @param {boolean} gloss
+     * @returns {number | undefined}
+     */
+    poster_cell_mm(paper, gloss) {
+        const ptr0 = passStringToWasm0(paper, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.doc_poster_cell_mm(this.__wbg_ptr, ptr0, len0, gloss);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        return ret[0] === 0 ? undefined : ret[1];
+    }
+    /**
      * What `connect` would draw for a wire dragged from the cell at
      * `row`, `col` and released at `to_row`, `to_col`
      * (`shawline_edit::preview`): `{ path, joins_wire }`, where `path` is
@@ -513,6 +557,45 @@ export function cell_of_offset(text, offset) {
 }
 
 /**
+ * The text a link's fragment (without its `#`) carries
+ * (`shawline_share::decode`). Opened, `{ ok: true, text }`. Refused, `{
+ * ok: false, kind, message }`: `kind` is `"not-a-link"`,
+ * `"unknown-version"`, `"damaged"`, `"too-large"` or `"not-text"`, and
+ * `message` is the `LinkError`'s, for the reader. An `"unknown-version"`
+ * also has `version`, the number the fragment names.
+ * @param {string} fragment
+ * @returns {object}
+ */
+export function decode(fragment) {
+    const ptr0 = passStringToWasm0(fragment, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.decode(ptr0, len0);
+    return ret;
+}
+
+/**
+ * The fragment of the link that carries `text` (SPEC §17,
+ * `shawline_share::encode`): `v1.` and the payload, without the `#`.
+ * Byte for byte, errors included.
+ * @param {string} text
+ * @returns {string}
+ */
+export function encode(text) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.encode(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
  * The keys that type `word` (SPEC §13): `·𐑛𐑳𐑚𐑩𐑤` is typed `=dub@l`.
  * @param {string} word
  * @returns {string}
@@ -530,6 +613,27 @@ export function keys(word) {
     } finally {
         wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
     }
+}
+
+/**
+ * Below this many millimetres per cell a poster's letters are hard to
+ * read (`shawline_render::LEGIBLE_CELL_MM`).
+ * @returns {number}
+ */
+export function legible_cell_mm() {
+    const ret = wasm.legible_cell_mm();
+    return ret;
+}
+
+/**
+ * The most text a link may carry, in UTF-8 bytes
+ * (`shawline_share::MAX_TEXT`): Share refuses a longer sheet rather than
+ * make a link that can't be opened.
+ * @returns {number}
+ */
+export function link_text_limit() {
+    const ret = wasm.link_text_limit();
+    return ret >>> 0;
 }
 
 /**
@@ -651,6 +755,10 @@ export function trace(src) {
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,
+        __wbg_Error_92b29b0548f8b746: function(arg0, arg1) {
+            const ret = Error(getStringFromWasm0(arg0, arg1));
+            return ret;
+        },
         __wbg___wbindgen_boolean_get_fa956cfa2d1bd751: function(arg0) {
             const v = arg0;
             const ret = typeof(v) === 'boolean' ? v : undefined;
@@ -855,6 +963,12 @@ function passStringToWasm0(arg, malloc, realloc) {
 
     WASM_VECTOR_LEN = offset;
     return ptr;
+}
+
+function takeFromExternrefTable0(idx) {
+    const value = wasm.__wbindgen_externrefs.get(idx);
+    wasm.__externref_table_dealloc(idx);
+    return value;
 }
 
 let cachedTextDecoder = new TextDecoder('utf-8', { ignoreBOM: true, fatal: true });

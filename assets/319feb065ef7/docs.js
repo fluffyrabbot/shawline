@@ -1,6 +1,7 @@
 // The page's readings of the sheet (PLAN P8): at most two wasm `Doc`s, by
 // text. One is the editor's. The other is the sheet under a branch being
-// dragged, or else the editor's previous text, which an undo returns to.
+// dragged, the one a Fix, Tidy or Inline ghost shows, or else the editor's
+// previous text, which an undo returns to.
 //
 // A Doc lives in wasm memory, so one let go of here is freed at once rather
 // than whenever the GC finalizes it. Nothing else keeps a Doc: callers ask

@@ -4,16 +4,19 @@
 import init, {
   Doc, table, apply as applyEdit, cell_of_offset, offset_of_cell,
   Transliterator, annotate, reading, keys as keysOf, panic_message, port_names,
+  encode as encodeLink, decode as decodeLink, link_text_limit, legible_cell_mm,
 } from "./pkg/shawline_wasm.js";
 import { Tour, TOUR_EXAMPLE } from "./tour.js";
 import { Store, TOUR_SLOT, isYours, sheetLabel } from "./drafts.js";
 import { Gallery } from "./gallery.js";
+import { admitLink, linkTo, copiedNote, tooLongToShare, openedNote } from "./links.js";
+import { PosterDialog, PAPERS } from "./poster.js";
 import { Docs } from "./docs.js";
 import { Flight } from "./flight.js";
 import { Layer } from "./layer.js";
 import {
   Studio, KEYS, SCRUB_PX, readView, badgeCell, anchorOf, sameTarget, keyOf, same, sourceAt, sinkAt, wireAt, boxAt,
-  portSpot, switchLike, portCounts, BoxTool, Marquee, RepairGhost, partAt, partsIn,
+  portSpot, switchLike, portCounts, BoxTool, Marquee, Ghost, partAt, partsIn,
 } from "./studio.js";
 import { Choices, offer, placing } from "./palette.js";
 import {
@@ -25,6 +28,8 @@ import {
 // The page and its files are published apart (scripts/publish-pages), so a file
 // built beside this module is found from the module, not from the page.
 const asset = (path) => new URL(path, import.meta.url);
+/** Runs, traces, layouts and fixes each have a worker of their own (worker.js). */
+const spawn = () => new Worker(asset("worker.js"), { type: "module" });
 const $ = (id) => document.getElementById(id);
 const editor = $("editor");
 const marks = $("marks");
@@ -130,11 +135,14 @@ function replaceAll(text) {
   const trailing = insert && to > from && to === old.length && old.endsWith("\n");
   editor.focus({ preventScroll: true });
   editor.setSelectionRange(from, trailing ? to - 1 : to);
+  replacing = true;
   if (insert || from !== to) insertText(insert);
   if (trailing) {
     editor.setSelectionRange(editor.value.length - 1, editor.value.length);
     insertText("");
   }
+  replacing = false;
+  if (editor.value !== old) changed();
 }
 
 // Transliteration (SPEC §13). Keys go through the wasm Transliterator, which
@@ -272,7 +280,14 @@ const docs = new Docs((text) => new Doc(text));
 /** The editor's revision, read once and shared by everything that asks. */
 const doc = () => docs.get(editor.value);
 
+/**
+ * Set while `replaceAll` writes. A browser can send an `input` event for
+ * each line of it, and they are one change.
+ */
+let replacing = false;
+
 function changed() {
+  if (replacing) return;
   rev++;
   const lines = editor.value.split("\n");
   // Not Math.max(...): a paste of some 100,000 lines overflows its arguments.
@@ -283,6 +298,8 @@ function changed() {
   // An edit is the next action, so a refusal shown before it is stale.
   showStatus();
   withdrawRoom();
+  layoutGhost?.leave();
+  studio?.textChanged();
   showOutputAge();
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(refresh, 120);
@@ -302,8 +319,12 @@ function refresh() {
   showDrawing();
   scheduleTrace();
   if (isYours(slot)) {
-    const option = optionOf(slot);
-    if (option) option.textContent = sheetLabel(doc().definition_names(), reading);
+    yoursTextLabels.set(slot, sheetLabel(doc().definition_names(), reading));
+    // Renaming one sheet can number, or stop numbering, another.
+    for (const [name, label] of yoursLabels()) {
+      const option = optionOf(name);
+      if (option) option.textContent = label;
+    }
   }
   if (marked) store.unmarkDrawing();
 }
@@ -362,17 +383,14 @@ function showProblems() {
     .map(([kind, n]) => `${n} ${kind}${n > 1 ? "s" : ""}`)
     .join(", ");
 
-  // A ghost drawn for the rows being replaced is for a text gone by.
-  repairGhost?.leave();
-  // At most one repair per diagnostic, in diagnostic order.
-  const offered = doc().repairs();
-  const repairOf = (d) => {
-    const i = offered.findIndex((r) => r.code === d.code && same(r.at, d));
-    return i < 0 ? null : offered.splice(i, 1)[0];
-  };
-  problems.replaceChildren(
-    ...(shown.length ? shown.map((d, i) => problem(d, i, repairOf(d))) : [el("li", "clear", "Nothing to report.")]),
-  );
+  // The rows wait for their Fix buttons, since one that came later would
+  // move the rows below it and the drawing above. The wait is from the first
+  // change not listed yet, so that typing on doesn't put it off.
+  if (!shown.length || fixes.src === editor.value) showList();
+  else {
+    fixer.request({ kind: "repairs", src: editor.value, rev });
+    listTimer ??= setTimeout(showList, FIXES_WAIT_MS);
+  }
   marks.replaceChildren(
     ...shown.map((d, i) => {
       const mark = el("span", `mark ${d.severity}`);
@@ -384,7 +402,7 @@ function showProblems() {
   );
 }
 
-function problem(d, i, repair) {
+function problem(d, i) {
   const item = el("li", d.severity);
   item.dataset.i = i;
   // One-based, like the CLI's diagnostic report. The position is the row's
@@ -396,7 +414,6 @@ function problem(d, i, repair) {
   at.addEventListener("focus", () => highlight(i, true));
   at.addEventListener("blur", () => highlight(i, false));
   item.append(at, el("span", "code", d.code), layer.say(el("span", "message"), d.message));
-  if (repair) item.append(fixButton(repair, i));
   item.title = d.severity;
   item.addEventListener("click", () => jumpTo(d));
   item.addEventListener("mouseenter", () => highlight(i, true));
@@ -409,9 +426,47 @@ function problem(d, i, repair) {
 // focused for a beat, it draws the repaired drawing as a ghost; pressed, it
 // makes the repair as one undo step and then its follow-up. A click on the
 // row still jumps to the cell.
+//
+// A fix is offered only when it works, so each is tried first. On a sheet of
+// 250 nodes that can take half a second, so a worker does it.
+
+const FIXES_LIMIT_MS = 20_000;
+/** How long the list waits for its fixes before it is drawn without them. */
+const FIXES_WAIT_MS = 2000;
+let listTimer = null;
+/** The last answer: the repairs a text is offered. */
+let fixes = { src: null, repairs: [] };
+
+const fixer = new Flight({
+  spawn,
+  limit: FIXES_LIMIT_MS,
+  current: () => rev,
+  // Without an answer, the list goes without Fix buttons.
+  settle: (job, { repairs }) => {
+    if (repairs) fixes = { src: job.src, repairs };
+    showList();
+  },
+});
+
+/** Draws the diagnostics' rows, with the Fix buttons the text is known to be offered. */
+function showList() {
+  clearTimeout(listTimer);
+  listTimer = null;
+  // A ghost drawn for the rows being replaced is for a text gone by.
+  repairGhost?.leave();
+  problems.replaceChildren(...(shown.length ? shown.map(problem) : [el("li", "clear", "Nothing to report.")]));
+  // At most one repair per diagnostic, in diagnostic order.
+  const offered = fixes.src === editor.value ? [...fixes.repairs] : [];
+  shown.forEach((d, i) => {
+    const at = offered.findIndex((r) => r.code === d.code && same(r.at, d));
+    if (at >= 0) problems.children[i].append(fixButton(offered.splice(at, 1)[0], i));
+  });
+}
 
 /** Made with the Studio, once the wasm package has loaded. */
 let repairGhost = null;
+/** Tidy's and Inline's ghost, made with the Studio. */
+let layoutGhost = null;
 
 function fixButton(repair, i) {
   const button = layer.say(el("button", "quiet fix"), repair.label);
@@ -419,7 +474,10 @@ function fixButton(repair, i) {
   const fix = repair.edit ? "Hover to see the fix drawn, press to make it" : "Press to start the fix";
   button.dataset.plainTitle = `${fix}. In the drawing, F fixes the diagnostic at the cursor.`;
   button.title = button.dataset.plainTitle;
-  const enter = () => (highlight(i, true), repairGhost.enter(repair));
+  // Until a changed text's fixes are in, the button is for the text before.
+  const fits = () => fixes.src === editor.value;
+  // A repair that is all follow-up has no ghost, but takes another's away.
+  const enter = () => (highlight(i, true), repairGhost.enter((done) => repair.edit && fits() && done(studio.trial(repair.edit))));
   const leave = () => (highlight(i, false), repairGhost.leave());
   button.addEventListener("pointerenter", enter);
   button.addEventListener("focus", enter);
@@ -428,6 +486,7 @@ function fixButton(repair, i) {
   button.addEventListener("click", (e) => {
     // The row's own click jumps to the cell in the text.
     e.stopPropagation();
+    if (!fits()) return;
     repairGhost.leave();
     // A follow-up's keys (W's ] [ and Enter) are the drawing's.
     focusDrawing(false);
@@ -1583,8 +1642,10 @@ drawing.addEventListener("keydown", (e) => {
     return;
   }
   if (mod && e.key.toLowerCase() === "z") {
-    // The drawing has no history of its own: undo is the editor's.
+    // The drawing has no history of its own: undo is the editor's. A Tidy
+    // or Inline still waiting is the last thing asked for, so it goes first.
     e.preventDefault();
+    if (!e.shiftKey && studio.stopLayout()) return;
     endDrag();
     studio.drop();
     const ring = drawing.matches(":focus-visible");
@@ -1696,6 +1757,8 @@ function showInspector() {
     const actions = [];
     if (studio.removal(target)) actions.push(removeButton());
     if (studio.parts.length) actions.push(extractButton());
+    const call = studio.callOf(target);
+    if (call) actions.push(inlineButton(call));
     if (actions.length) {
       const row = el("div", "actions");
       row.append(...actions);
@@ -1707,6 +1770,8 @@ function showInspector() {
   const typing = inspector.contains(document.activeElement) && document.activeElement.matches(".field input")
     ? document.activeElement
     : null;
+  // An Inline button taken away while hovered never hears the pointer leave.
+  if (inspector.querySelector(".inline-call:hover, .inline-call:focus")) layoutGhost?.leave();
   inspector.replaceChildren(...parts);
   const field = typing && inspector.querySelector(".field input");
   if (field) {
@@ -1722,6 +1787,18 @@ function removeButton() {
   button.title = "Take the selection out of the drawing (Delete)";
   button.addEventListener("click", () => {
     studio.remove();
+    focusDrawing(false);
+  });
+  return button;
+}
+
+/** Inline, for a selected call of a definition on the sheet: `N` does the same. */
+function inlineButton({ at, name }) {
+  const button = el("button", "quiet inline-call", "Inline");
+  button.type = "button";
+  button.title = `Put the body of ·${name} in this node's place, laying out what calls it afresh. Hover to see it drawn (N)`;
+  layoutButton(button, { kind: "inline", at }, () => {
+    studio.inline();
     focusDrawing(false);
   });
   return button;
@@ -2044,7 +2121,7 @@ let traceAsked = 0;
 // One trace at a time. A result for a text since edited is dropped: the
 // newer text's trace is waiting, or is about to be asked for.
 const tracer = new Flight({
-  spawn: () => new Worker(asset("worker.js"), { type: "module" }),
+  spawn,
   limit: TRACE_LIMIT_MS,
   current: () => traceAsked,
   settle: (job, outcome) => {
@@ -2203,7 +2280,7 @@ document.addEventListener("selectionchange", () => {
 // is dimmed and says so, and its error no longer links into the text.
 
 const runner = new Flight({
-  spawn: () => new Worker(asset("worker.js"), { type: "module" }),
+  spawn,
   limit: RUN_LIMIT_MS,
   settle: finish,
 });
@@ -2249,19 +2326,11 @@ function runProgram() {
 
 function finish(job, result) {
   setRunning(false);
-  if (result.timedOut) {
-    runner.warm();
-    return say(`Stopped after ${RUN_LIMIT_MS / 1000} seconds.`);
-  }
+  if (result.timedOut) return say(`Stopped after ${RUN_LIMIT_MS / 1000} seconds.`);
   if (result.broken !== undefined) {
-    // The next Run starts a fresh worker; starting one here could loop on
-    // a module that never loads.
     return say(`The runner failed${result.broken ? ` (${result.broken})` : ""}. Run starts a fresh one.`, "failure");
   }
-  if (result.failed) {
-    runner.warm();
-    return say(`The runner crashed (${result.failed}). It has been restarted.`, "failure");
-  }
+  if (result.failed) return say(`The runner crashed (${result.failed}). It has been restarted.`, "failure");
   if (result.error) {
     // The wasm text is zero-based, as in every dump; the page counts from
     // one, like the diagnostics and the CLI's report.
@@ -2290,7 +2359,6 @@ function finish(job, result) {
 
 function stop(message) {
   runner.stop();
-  runner.warm();
   setRunning(false);
   say(message);
 }
@@ -2306,10 +2374,24 @@ editor.addEventListener("keydown", (e) => {
 // Format, theme, examples.
 
 let noteTimer;
+/** Characters past which a note takes a row of its own, so that it doesn't squeeze or move the buttons. */
+const LONG_NOTE = 50;
 function note(text) {
-  $("note").textContent = text;
+  const shown = $("note");
+  shown.textContent = text;
+  shown.classList.toggle("long", text.length > LONG_NOTE);
   clearTimeout(noteTimer);
-  noteTimer = setTimeout(() => ($("note").textContent = ""), 2500);
+  // Long enough to read: a refusal says its cause and a next step.
+  noteTimer = setTimeout(() => {
+    shown.textContent = "";
+    shown.classList.remove("long");
+  }, Math.max(2500, text.length * 60));
+}
+
+/** Clears `words` from the status line and the note, wherever they are still the last thing said. */
+function unsay(words) {
+  if (statusLine.dataset.plain === words) showStatus();
+  if ($("note").textContent === words) note("");
 }
 
 $("format").addEventListener("click", () => {
@@ -2321,6 +2403,95 @@ $("format").addEventListener("click", () => {
   settle();
   jumpTo(caret, false);
   note("Formatted.");
+});
+
+// Tidy and Inline (automatic layout): hovered or focused for a beat, the
+// button draws the sheet its edit would leave as a ghost, as a Fix button
+// does; pressed, it makes the edit as one undo step. Both are worked out on
+// a worker, since the largest sheets take a second or more, and ending the
+// worker is what stops one. What a press does until its answer comes is
+// studio.js's.
+
+/** Far past the slowest sheet inside the layout's own limits, on a slow phone. The reader can stop one sooner. */
+const LAYOUT_LIMIT_MS = 60_000;
+
+const layouts = new Flight({
+  spawn,
+  limit: LAYOUT_LIMIT_MS,
+  settle: (job, { answer, timedOut, failed, broken }) => {
+    // An idle worker that broke: the next layout starts a fresh one.
+    if (!job) return;
+    if (answer) return studio.answered(answer);
+    if (timedOut) return studio.answered({ failed: `took longer than ${LAYOUT_LIMIT_MS / 1000} s, so it was stopped. The sheet is as it was.` });
+    const why = failed ?? broken;
+    studio.answered({ failed: `failed${why ? ` (${why})` : ""}. The sheet is as it was. Try again.` });
+  },
+});
+
+/**
+ * How many keys, presses and clicks there have been, anywhere on the page.
+ * A Tidy or Inline goes in by itself only when there was none since it was
+ * pressed. A modifier alone or a key's repeats are nothing new, and nor are
+ * pointer moves and the wheel: a trackpad still coasting when T is pressed
+ * mustn't hold a small sheet's Tidy back. A finger that scrolls does count:
+ * it goes down as any press does, and a write could stop the page under it.
+ */
+let acts = 0;
+const MODIFIERS = ["Alt", "AltGraph", "CapsLock", "Control", "Meta", "Shift"];
+for (const type of ["keydown", "pointerdown", "click"]) {
+  addEventListener(type, (e) => {
+    if (!e.repeat && !MODIFIERS.includes(e.key)) acts++;
+  }, { capture: true });
+}
+
+/**
+ * Makes `button` Tidy's or Inline's: a ghost of `edit` while hovered or
+ * focused, and on a click `press()`, or the end of its own press once it
+ * reads Stop.
+ */
+function layoutButton(button, edit, press) {
+  const enter = () => layoutGhost?.enter((done) => studio.layout(edit, done));
+  const leave = () => layoutGhost?.leave();
+  button.addEventListener("pointerenter", enter);
+  button.addEventListener("focus", enter);
+  button.addEventListener("pointerleave", leave);
+  button.addEventListener("blur", leave);
+  Object.assign(button.dataset, { layout: JSON.stringify(edit), label: button.textContent });
+  labelLayout(button);
+  // Enter held down would press it, stop it and press it again.
+  button.addEventListener("keydown", (e) => e.repeat && e.key === "Enter" && e.preventDefault());
+  // A press is for what the button read as it went down: the answer can come
+  // before it is let go, and a press on Stop mustn't put the drawing in. Any
+  // other click, by Enter or a screen reader, is for what the button reads now.
+  let down = null;
+  const goesDown = () => (down = { acts, stops: readsStop(button) });
+  button.addEventListener("pointerdown", goesDown);
+  button.addEventListener("keydown", (e) => e.key === " " && !e.repeat && goesDown());
+  button.addEventListener("click", () => {
+    leave();
+    if (down?.acts === acts - 1 ? down.stops : readsStop(button)) studio.stopLayout();
+    else press();
+  });
+}
+
+const readsStop = (button) => studio?.working === button.dataset.layout;
+
+function labelLayout(button) {
+  // The words change within their text node: WebKit sends no click for a
+  // press whose node was replaced meanwhile.
+  button.firstChild.data = readsStop(button) ? "Stop" : button.dataset.label;
+}
+
+layoutButton($("tidy"), { kind: "tidy" }, () => studio?.tidy({ beside: true }));
+
+// Escape ends a waiting Tidy or Inline from anywhere, since pressing Tidy
+// can leave focus on its button. So does undo: the first one ends the press,
+// and the next takes back an edit.
+addEventListener("keydown", (e) => {
+  const undo = (e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z";
+  if (e.key !== "Escape" && !undo) return;
+  if (e.defaultPrevented || e.isComposing || document.querySelector("dialog[open]")) return;
+  if (studio?.stopLayout()) e.preventDefault();
 });
 
 $("theme").addEventListener("click", () => {
@@ -2359,8 +2530,29 @@ const optionOf = (name) => [...examples.options].find((o) => o.value === name);
 
 /** A slot as the picker and the gallery name it. */
 function slotLabel(name, edited = false) {
-  if (isYours(name)) return yoursLabel(name === slot ? editor.value : store.draft(name) ?? "");
+  if (isYours(name)) return yoursLabels().get(name) ?? yoursLabel(store.draft(name) ?? "");
   return `${name === TOUR_SLOT ? `Tour · ${label(TOUR_EXAMPLE)}` : label(name)}${edited ? " · edited" : ""}`;
+}
+
+/** Each sheet of yours's label as its text gives it, kept so relabelling parses nothing. */
+const yoursTextLabels = new Map();
+
+/**
+ * Your sheets' labels in list order. A label two sheets share (the same
+ * link opened, changed and shared again; two New sheets) is numbered from
+ * the second, "· 2", so the picker tells them apart.
+ */
+function yoursLabels() {
+  const seen = new Map();
+  return new Map(store.yours().map((name) => {
+    if (!yoursTextLabels.has(name)) {
+      yoursTextLabels.set(name, yoursLabel(name === slot ? editor.value : store.draft(name) ?? ""));
+    }
+    const base = yoursTextLabels.get(name);
+    const count = (seen.get(base) ?? 0) + 1;
+    seen.set(base, count);
+    return [name, count === 1 ? base : `${base} · ${count}`];
+  }));
 }
 
 /** A sheet of yours named by its text (`sheetLabel`). */
@@ -2394,7 +2586,11 @@ function listSheets() {
   }
   const yoursGroup = document.createElement("optgroup");
   yoursGroup.label = "Yours";
-  yoursGroup.append(...store.yours().map((name) => new Option(slotLabel(name), name)), new Option("New sheet", NEW_SHEET));
+  // Read afresh: a draft can change while its sheet isn't open (one set
+  // aside, then restored).
+  yoursTextLabels.clear();
+  const labels = yoursLabels();
+  yoursGroup.append(...store.yours().map((name) => new Option(labels.get(name), name)), new Option("New sheet", NEW_SHEET));
   const tourOption = new Option(slotLabel(TOUR_SLOT), TOUR_SLOT);
   tourOption.hidden = true;
   examples.replaceChildren(examplesGroup, yoursGroup, tourOption);
@@ -2418,7 +2614,8 @@ function saveDraft() {
     storageWarned = false;
   } else if (!storageWarned) {
     storageWarned = true;
-    note("Couldn’t save a draft: browser storage is full or off. Edits last until you leave.");
+    // Said once, so after whatever else this edit says in the note.
+    queueMicrotask(() => note("Couldn’t save a draft: browser storage is full or off. Edits last until you leave."));
   }
   showEdited();
 }
@@ -2446,6 +2643,8 @@ function showEdited() {
  */
 function enter(next) {
   if (next !== TOUR_SLOT) tour.stop();
+  // Not left to `changed`: a sheet with the same text changes nothing.
+  studio?.stopLayout(null);
   if (slot === null) {
     editor.readOnly = false;
     $("note").textContent = "";
@@ -2453,9 +2652,14 @@ function enter(next) {
   slot = next;
   store.set("example", next);
   examples.value = next;
-  // The tour has no link of its own: a reload returns to it by `example`.
-  history.replaceState(null, "", next === TOUR_SLOT ? location.pathname + location.search : `#${next}`);
+  nameSlot();
   showEdited();
+}
+
+/** Puts the open slot's name in the address, so a reload returns to it. */
+function nameSlot() {
+  // The tour has no address of its own: a reload returns to it by `example`.
+  history.replaceState(null, "", slot === TOUR_SLOT ? location.pathname + location.search : `#${slot}`);
 }
 
 /**
@@ -2563,6 +2767,54 @@ resetButton.addEventListener("click", async () => {
   note("Original loaded. Undo brings your edits back.");
 });
 
+// Links (links.js). Share copies one for the open sheet, whatever it is;
+// an address holding one opens its text as a sheet of yours. The address
+// bar names the open slot either way, so a reload reopens the sheet.
+
+$("share").addEventListener("click", async () => {
+  const text = editor.value;
+  const limit = link_text_limit();
+  if (new TextEncoder().encode(text).length > limit) return note(tooLongToShare(limit));
+  const link = linkTo(location, encodeLink(text));
+  try {
+    await navigator.clipboard.writeText(link);
+  } catch {
+    // Refused, or no clipboard here at all: the link is still what is shared.
+    $("share-why").textContent =
+      `The browser didn’t allow copying to the clipboard, so the link wasn’t copied. It is ${link.length.toLocaleString("en-US")} characters long.`;
+    const field = $("share-link");
+    field.value = link;
+    $("share-dialog").showModal();
+    field.focus();
+    field.select();
+    return;
+  }
+  note(copiedNote(link));
+});
+
+/**
+ * Opens the address `name` (without its `#`) if it holds a link: its
+ * sheet of yours, made the first time and reopened with its edits after.
+ * A link that can't be read opens nothing and says why; the open sheet
+ * stays, and so does its name in the address. False when `name` isn't a
+ * link but a slot's name.
+ */
+async function openLink(name) {
+  const link = await admitLink(store, name, decodeLink);
+  if (link === null) return false;
+  if (link.refused) {
+    // Before the first slot opens there is no name to put back.
+    if (slot !== null) nameSlot();
+    note(link.refused);
+    return true;
+  }
+  listSheets();
+  if (link.slot === slot) nameSlot();
+  else if (!(await openSlot(link.slot))) return true;
+  note(openedNote(link.added));
+  return true;
+}
+
 async function startTour(initial = false) {
   if (await openSlot(TOUR_SLOT, { fresh: true, initial })) tour.start(current());
 }
@@ -2576,6 +2828,11 @@ let galleryEntries = null;
 $("gallery-open").addEventListener("click", () => gallery?.show());
 $("gallery-close").addEventListener("click", () => $("gallery").close());
 
+/** The Poster dialog (poster.js), made once the wasm package has loaded. */
+let poster;
+$("poster-open").addEventListener("click", () => poster?.show());
+$("poster-close").addEventListener("click", () => $("poster").close());
+
 async function main() {
   try {
     await init();
@@ -2588,7 +2845,8 @@ async function main() {
     $("note").textContent = "Didn’t load.";
     runButton.disabled = true;
     $("format").disabled = true;
-    $("gallery-open").disabled = true;
+    $("tidy").disabled = true;
+    for (const id of ["gallery-open", "share", "poster-open"]) $(id).disabled = true;
     console.error(e);
     return;
   }
@@ -2601,8 +2859,16 @@ async function main() {
     doc: (text) => docs.get(text),
     view: viewOf,
     seed: (d) => docs.seed(d),
+    layout: (src, edit) => layouts.request({ kind: "layout", src, edit, rev }),
+    stopLayout: () => layouts.stop(),
+    repairs: (text) => (text === fixes.src ? fixes.repairs : docs.get(text).repairs()),
+    acts: () => acts,
+    workingChanged: () => document.querySelectorAll("[data-layout]").forEach(labelLayout),
     refused,
     status: showStatus,
+    statusTaken: () => boxTool.on || drag?.kind === "box",
+    note,
+    unsay,
     changed: selectionChanged,
     mapped: carryValues,
     previewed: (text) => requestTrace(text),
@@ -2624,18 +2890,18 @@ async function main() {
   boxTool = new BoxTool(studio, cellAt);
   marquee = new Marquee(studio, cellAt, boxTool);
   let ghost = null;
-  repairGhost = new RepairGhost({
-    trial: (edit) => studio.trial(edit),
-    show: (other) => {
-      ghost = sheetGhost(other);
-      ghost.classList.add("shown");
-      drawing.append(ghost);
-    },
-    hide: () => {
-      ghost?.remove();
-      ghost = null;
-    },
-  });
+  const show = (text) => {
+    ghost?.remove();
+    ghost = sheetGhost(docs.get(text));
+    ghost.classList.add("shown");
+    drawing.append(ghost);
+  };
+  const hide = () => {
+    ghost?.remove();
+    ghost = null;
+  };
+  repairGhost = new Ghost({ show, hide });
+  layoutGhost = new Ghost({ show, hide });
   showInspector();
   // The page's own Shavian, marked in index.html, shows its readings too.
   layer.resay(document);
@@ -2675,6 +2941,8 @@ async function main() {
   // A placement skipped while the switch had focus happens when focus leaves.
   runState.addEventListener("focusout", () => setTimeout(placeRunState));
   runner.warm();
+  layouts.warm();
+  fixer.warm();
 
   try {
     names = await fetchOk(asset("examples/index.json"), "json");
@@ -2685,9 +2953,9 @@ async function main() {
   const stopped = store.setAsideStopped();
   const last = store.get("example");
   listSheets();
-  addEventListener("hashchange", () => {
+  addEventListener("hashchange", async () => {
     const name = location.hash.slice(1);
-    if (name !== slot && known(name)) openSlot(name);
+    if (!(await openLink(name)) && name !== slot && known(name)) openSlot(name);
   });
   gallery = new Gallery({
     dialog: $("gallery"),
@@ -2709,18 +2977,46 @@ async function main() {
     label: (name) => slotLabel(name, store.draft(name) !== null),
     open: (name) => openSlot(name),
   });
+  const papers = [...document.querySelectorAll('#poster input[name="paper"]')];
+  poster = new PosterDialog({
+    dialog: $("poster"),
+    papers,
+    preview: $("poster-preview"),
+    status: $("poster-note"),
+    download: $("poster-download"),
+    print: $("poster-print"),
+    make: (paper) => {
+      const dark = document.documentElement.dataset.theme === "dark";
+      const gloss = readings.checked;
+      const svg = doc().poster(paper, dark, gloss);
+      if (svg === undefined) return undefined;
+      return { svg, cell: doc().poster_cell_mm(paper, gloss), a3: doc().poster_cell_mm("a3", gloss) };
+    },
+    legible: legible_cell_mm(),
+    slot: () => slot,
+    chose: (paper) => store.set("paper", paper),
+  });
+  const paper = store.get("paper");
+  if (PAPERS.some(([id]) => id === paper)) poster.paper = paper;
 
-  // An address opens its example, with the draft if there is one, or its
-  // sheet of yours; otherwise the slot open last time. A first visit
-  // starts the tour.
+  // An address opens its link's sheet, its example, with the draft if there
+  // is one, or its sheet of yours; otherwise the slot open last time. A
+  // first visit starts the tour. A link that can't be read leaves the
+  // address to the slot that opens instead, and says why once it has.
   const linked = location.hash.slice(1);
-  if (known(linked)) await openSlot(linked, { initial: true });
+  const link = await admitLink(store, linked, decodeLink);
+  if (link?.slot) {
+    listSheets();
+    await openSlot(link.slot, { initial: true });
+  } else if (link === null && known(linked)) await openSlot(linked, { initial: true });
   else if (last === TOUR_SLOT || known(last) || (last && store.draft(last) !== null)) {
     await openSlot(last, { initial: true });
   } else {
     await startTour(true);
   }
   if (!listed) note("Couldn’t load the list of examples.");
+  if (link?.slot) note(openedNote(link.added));
+  if (link?.refused) note(link.refused);
   if (stopped !== null) offerStopped(stopped);
 }
 

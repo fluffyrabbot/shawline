@@ -14,8 +14,8 @@ export const TOUR_SLOT = "tour";
 // draft, always kept, and `yours` lists them in the order they were made.
 // Every id starts `yours-`. A New sheet is `yours-new-<n>`, with `n` counted
 // up in storage and never reused, so a removed sheet's id never names
-// another. A sheet opened from a link (wave 2) is `yours-<hex digits of a
-// hash of its text>`; "new" isn't hex, so the two can't collide.
+// another. A sheet opened from a link is `yours-<hex digits of a hash of
+// its text>` (links.js); "new" isn't hex, so the two can't collide.
 
 const YOURS = "yours-";
 
@@ -104,6 +104,23 @@ export class Store {
     const slot = `${YOURS}new-${n}`;
     if (!this.set("yours.next", n + 1) || !this.set(`draft.${slot}`, "")) return null;
     if (this.set("yours", JSON.stringify([...list, slot]))) return slot;
+    this.remove(`draft.${slot}`);
+    return null;
+  }
+
+  /**
+   * Lists `slot`, a sheet of yours, holding `text`, as opening a link
+   * does. A sheet already listed keeps its own text, edits included:
+   * "existing". Otherwise "added", or null when storage refused, in which
+   * case nothing was kept.
+   */
+  addSheet(slot, text) {
+    if (!isYours(slot)) throw new Error(`${slot} isn't a sheet of yours`);
+    const list = this.yours();
+    const listed = list.includes(slot);
+    if (listed && this.draft(slot) !== null) return "existing";
+    if (!this.set(`draft.${slot}`, text)) return null;
+    if (listed || this.set("yours", JSON.stringify([...list, slot]))) return "added";
     this.remove(`draft.${slot}`);
     return null;
   }
