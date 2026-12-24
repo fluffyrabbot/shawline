@@ -1,6 +1,6 @@
-// Jobs on a worker, one at a time (PLAN P8). Every job and every result
-// carries `rev`, the editor revision it was asked for, so the page can tell
-// a result that no longer describes the text from one that does.
+// Jobs on a worker, one at a time (PLAN P8). Every job carries `rev`, the
+// editor revision it was asked for, so the page can tell a result that no
+// longer describes the text from one that does.
 //
 // - One job is in flight. A request made meanwhile waits, and a newer
 //   request replaces it: only the latest text is worth running next.

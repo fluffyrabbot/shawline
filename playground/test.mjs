@@ -462,7 +462,7 @@ function fakeFlight(current) {
     timers,
   });
   const trace = (rev) => flight.request({ kind: "trace", src: `text ${rev}`, rev });
-  const answer = (worker, rev, data = {}) => worker.onmessage({ data: { kind: "trace", rev, wires: [], ...data } });
+  const answer = (worker, data = {}) => worker.onmessage({ data: { wires: [], ...data } });
   /** Fires the one kill timer pending. */
   const expire = () => {
     assert.equal(timers.due.size, 1);
@@ -476,10 +476,10 @@ test("rev protocol: a result for a text since edited is ignored", () => {
   const f = fakeFlight(() => rev);
   f.trace(1);
   rev = 2;
-  f.answer(f.workers[0], 1);
+  f.answer(f.workers[0]);
   assert.deepEqual(f.settled, []);
   f.trace(2);
-  f.answer(f.workers[0], 2);
+  f.answer(f.workers[0]);
   assert.deepEqual(f.settled.map(([r]) => r), [2]);
 });
 
@@ -491,9 +491,9 @@ test("one trace in flight; a newer request replaces the one waiting", () => {
   f.trace((rev = 3));
   const [worker] = f.workers;
   assert.deepEqual(worker.posted, [1]);
-  f.answer(worker, 1);
+  f.answer(worker);
   assert.deepEqual(worker.posted, [1, 3], "2 was replaced, and 3 starts once 1 is done");
-  f.answer(worker, 3);
+  f.answer(worker);
   assert.deepEqual(f.settled.map(([r]) => r), [3]);
   assert.deepEqual([f.flight.busy, f.timers.size], [false, 0]);
 });
@@ -509,7 +509,7 @@ test("each job keeps its own kill timer, which a newer request never resets", ()
   const [first, second] = f.workers;
   assert.equal(first.terminated, true, "job 1 was killed, not left running");
   assert.deepEqual(second.posted, [2], "job 2 runs on a fresh worker");
-  f.answer(first, 1);
+  f.answer(first);
   assert.deepEqual([f.settled, f.flight.busy], [[], true], "the killed worker's late answer is ignored");
   f.expire();
   assert.deepEqual(f.settled, [[2, { timedOut: true }]]);
@@ -528,20 +528,20 @@ test("Flight.stop ends the worker and settles nothing, and the next job finds a 
 test("a worker that says its memory is spent is replaced, and what it answered still settles", () => {
   const f = fakeFlight();
   f.trace(1);
-  f.answer(f.workers[0], 1, { spent: true });
+  f.answer(f.workers[0], { spent: true });
   assert.deepEqual([f.settled.length, f.workers[0].terminated, f.workers.length], [1, true, 2]);
 });
 
 test("a panicked worker is retired; cancel drops what was asked; a broken worker drops the queue", () => {
   const f = fakeFlight(() => 1);
   f.trace(1);
-  f.answer(f.workers[0], 1, { failed: "unreachable" });
+  f.answer(f.workers[0], { failed: "unreachable" });
   assert.deepEqual([f.workers[0].terminated, f.workers.length], [true, 2], "and replaced at once");
   assert.equal(f.settled[0][1].failed, "unreachable");
   f.trace(1);
   f.trace(1);
   f.flight.cancel();
-  f.answer(f.workers[1], 1);
+  f.answer(f.workers[1]);
   assert.deepEqual([f.settled.length, f.workers[1].posted, f.flight.busy], [1, [1], false]);
   f.trace(1);
   f.trace(1);
@@ -2558,7 +2558,7 @@ await testAsync("the built worker runs, traces and lays out, its answers survive
   const inline = { kind: "inline", at: cell(13, 8) };
   for (const [src, edit] of [[double, TIDY], [double, inline], [corpus("03-double-ascii.shaw"), TIDY], [corpus("93-arity.shaw"), TIDY]]) {
     const { ms, ...reply } = await ask({ kind: "layout", src, edit });
-    assert.deepEqual(reply, { kind: "layout", rev: 7, spent: false, answer: structuredClone(answerTo(src, edit)) });
+    assert.deepEqual(reply, { spent: false, answer: structuredClone(answerTo(src, edit)) });
   }
   // Already loaded, so `init` gives back the worker's own memory. 1,100 pages are 69 MB.
   const { memory } = await (await import(`${assets}/pkg/shawline_wasm.js`)).default();

@@ -6,8 +6,7 @@
 //
 // A request is `{ kind, src, rev }`, where `kind` is "run", "trace",
 // "repairs" or "layout", which also has the `edit` to make. The page's
-// memory isn't shared, so it sends the text rather than its Doc. The result
-// echoes `kind` and `rev`, the editor revision it describes.
+// memory isn't shared, so it sends the text rather than its Doc.
 import init, { Doc, apply, run, trace } from "./pkg/shawline_wasm.js";
 
 const ready = init();
@@ -43,19 +42,19 @@ function repairs(src) {
   return list;
 }
 
-onmessage = async ({ data: { kind, src, edit, rev } }) => {
+onmessage = async ({ data: { kind, src, edit } }) => {
   // A panic traps the module, and a module that didn't load can't run
   // anything; the page retires this worker on `failed`.
   try {
     const { memory } = await ready;
     const started = performance.now();
-    // A layout's answer is held apart, since a refusal has a `kind` of its own.
+    // A layout's answer is held apart from what the worker says of itself.
     const result = kind === "layout" ? { answer: layout(src, edit), spent: memory.buffer.byteLength > SPENT_BYTES }
       : kind === "repairs" ? { repairs: repairs(src) }
       : kind === "trace" ? trace(src)
       : run(src);
-    postMessage({ ...result, kind, rev, ms: performance.now() - started });
+    postMessage({ ...result, ms: performance.now() - started });
   } catch (e) {
-    postMessage({ failed: String(e), kind, rev });
+    postMessage({ failed: String(e) });
   }
 };
