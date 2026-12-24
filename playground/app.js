@@ -416,7 +416,7 @@ function problem(d, i) {
   at.setAttribute("aria-label", `Go to ${where}`);
   at.addEventListener("focus", () => highlight(i, true));
   at.addEventListener("blur", () => highlight(i, false));
-  item.append(at, el("span", "code", d.code), layer.say(el("span", "message"), d.message));
+  item.append(at, el("span", "code", d.code), layer.say(el("span"), d.message));
   item.title = d.severity;
   item.addEventListener("click", () => jumpTo(d));
   item.addEventListener("mouseenter", () => highlight(i, true));

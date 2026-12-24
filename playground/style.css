@@ -283,7 +283,6 @@ main {
   border-radius: 6px;
   pointer-events: none;
 }
-#drawing .stale-note[hidden] { display: none; }
 #drawing .cell { fill: var(--ink); opacity: 0.22; transition: opacity 0.15s; }
 #drawing .cell.hot { opacity: 0.45; }
 
@@ -381,7 +380,7 @@ button[aria-pressed="true"] { background: var(--wash); border-color: var(--wire)
   color: var(--text);
 }
 .zoom { display: flex; align-items: center; gap: 2px; }
-.zoom .meta { min-width: 3.5em; text-align: center; font-variant-numeric: tabular-nums; }
+.zoom .meta { min-width: 3.5em; text-align: center; }
 .visually-hidden {
   position: absolute;
   width: 1px;
@@ -508,7 +507,6 @@ button[aria-pressed="true"] { background: var(--wash); border-color: var(--wire)
 }
 /* Hover targets over each word and its strip, for its reading's tooltip. */
 #drawing .words rect { fill: transparent; }
-#drawing .badge { pointer-events: auto; }
 #drawing .badge rect {
   fill: var(--background);
   stroke: color-mix(in srgb, var(--wire) 55%, transparent);
@@ -599,7 +597,6 @@ button[aria-pressed="true"] { background: var(--wash); border-color: var(--wire)
 #problems button.pos { justify-self: start; border: 0; border-radius: 3px; padding: 0; background: none; text-align: left; }
 #problems button.pos:hover { text-decoration: underline; }
 .code { color: var(--ink); font-weight: 600; font-size: 13px; letter-spacing: 0.02em; }
-.message { font-family: var(--sans); }
 
 #output {
   margin: 0;
@@ -688,8 +685,7 @@ kbd {
 @media (max-width: 900px) {
   body { padding-top: 32px; }
   main { grid-template-columns: minmax(0, 1fr); }
-  .controls { flex-wrap: wrap; gap: 16px 24px; }
-  .example { flex-wrap: wrap; }
+  .controls { gap: 16px 24px; }
   /* Stacked, the panes need not start level, so a head wraps rather than
      pushing the page wider than a phone. */
   .pane-head { height: auto; min-height: 46px; flex-wrap: wrap; row-gap: 8px; }
@@ -716,13 +712,13 @@ dialog {
 }
 dialog::backdrop { background: color-mix(in srgb, #000 40%, transparent); }
 
-.gallery {
-  width: min(1200px, calc(100vw - 16px));
+.gallery, .poster {
   max-width: none;
   max-height: calc(100dvh - 16px);
   flex-direction: column;
 }
-.gallery[open] { display: flex; }
+.gallery[open], .poster[open] { display: flex; }
+.gallery { width: min(1200px, calc(100vw - 16px)); }
 .dialog-head {
   display: flex;
   align-items: center;
@@ -772,13 +768,7 @@ dialog::backdrop { background: color-mix(in srgb, #000 40%, transparent); }
 .confirm form { padding: 18px 20px; display: grid; gap: 16px; }
 .confirm-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; }
 
-.poster {
-  width: min(760px, calc(100vw - 16px));
-  max-width: none;
-  max-height: calc(100dvh - 16px);
-  flex-direction: column;
-}
-.poster[open] { display: flex; }
+.poster { width: min(760px, calc(100vw - 16px)); }
 .poster-body {
   display: grid;
   gap: 14px;
