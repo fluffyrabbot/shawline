@@ -1834,10 +1834,14 @@ function extractField() {
   return row;
 }
 
-/** Opens Make definition's name field, focused with its name selected, so typing replaces it. */
-function focusExtract() {
+/**
+ * Opens the inspector's field matching `selector`, focused with its text
+ * selected, so typing replaces it: Make definition's name, or a text an
+ * edit just drew.
+ */
+function focusField(selector) {
   showInspector();
-  const input = inspector.querySelector(".extract input");
+  const input = inspector.querySelector(selector);
   input?.focus({ preventScroll: true });
   input?.select();
 }
@@ -1900,15 +1904,6 @@ function stepper(label, n, set) {
 function commitText(target, content) {
   closeInline();
   studio.retext(target, content);
-}
-
-/** Opens the inspector's field on a text an edit just drew, focused, so typing renames it. */
-function nameField() {
-  showInspector();
-  const input = inspector.querySelector(".field input");
-  if (!input) return;
-  input.focus({ preventScroll: true });
-  input.select();
 }
 
 /** The inspector's number scrubs as the constant does: drag it sideways. */
@@ -2541,9 +2536,14 @@ function yoursLabels() {
 /** A sheet of yours named by its text (`sheetLabel`). */
 function yoursLabel(text) {
   if (text === editor.value) return sheetLabel(doc().definition_names(), reading);
+  return withDoc(text, (read) => sheetLabel(read.definition_names(), reading));
+}
+
+/** What `use` makes of `text` read apart from the page's Docs, freed at once. */
+function withDoc(text, use) {
   const read = new Doc(text);
   try {
-    return sheetLabel(read.definition_names(), reading);
+    return use(read);
   } finally {
     read.free();
   }
@@ -2863,8 +2863,8 @@ async function main() {
       openMenu(at, { mode: "place" });
     },
     editText: editInline,
-    name: nameField,
-    extracting: focusExtract,
+    name: () => focusField(".field input"),
+    extracting: () => focusField(".extract input"),
     help: () => toggleHelp(),
     zoom: zoomBy,
     gloss: () => layer.shown,
@@ -2949,14 +2949,7 @@ async function main() {
       throw e;
     })),
     text: originalOf,
-    draw: (text) => {
-      const read = new Doc(text);
-      try {
-        return read.render(document.documentElement.dataset.theme === "dark", readings.checked);
-      } finally {
-        read.free();
-      }
-    },
+    draw: (text) => withDoc(text, (read) => read.render(document.documentElement.dataset.theme === "dark", readings.checked)),
     label: (name) => slotLabel(name, store.draft(name) !== null),
     open: (name) => openSlot(name),
   });
