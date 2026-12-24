@@ -654,8 +654,13 @@ pub(crate) fn scope(scope: &Scope, param_reach: usize, spacing: Spacing, notes: 
 /// first and last layers. Returns the best order seen.
 fn order(verts: &[Vert], segs: &[Seg], mut layers: Vec<Vec<usize>>, above: &HashSet<(usize, usize)>) -> Vec<Vec<usize>> {
     let last = layers.len() - 1;
+    let between = between(verts, segs, layers.len());
+    let crossings = |layers: &[Vec<usize>]| {
+        let idx = places(verts.len(), layers);
+        between.iter().map(|list| crossed(&idx, list)).sum::<usize>()
+    };
     let mut best = layers.clone();
-    let mut best_cross = crossings(verts, segs, &layers);
+    let mut best_cross = crossings(&layers);
     for round in 0..8 {
         let down = round % 2 == 0;
         let range: Vec<usize> = if down { (1..last).collect() } else { (1..last).rev().collect() };
@@ -689,50 +694,24 @@ fn order(verts: &[Vert], segs: &[Seg], mut layers: Vec<Vec<usize>>, above: &Hash
                 .collect();
             layers[l] = constrained_sort(&layers[l], &key, above);
         }
-        let c = crossings(verts, segs, &layers);
+        let c = crossings(&layers);
         if c < best_cross {
             best_cross = c;
             best = layers.clone();
         }
     }
-    transpose(verts, segs, &mut best, above);
+    transpose(verts.len(), &between, &mut best, above);
     best
 }
 
 /// Swaps neighbours within a layer while that removes crossings with the
 /// layers either side, keeping every pair in `above` in order.
-fn transpose(verts: &[Vert], segs: &[Seg], layers: &mut [Vec<usize>], above: &HashSet<(usize, usize)>) {
+fn transpose(verts: usize, between: &[Vec<&Seg>], layers: &mut [Vec<usize>], above: &HashSet<(usize, usize)>) {
     let n = layers.len();
     if n < 3 {
         return;
     }
-    // The segments between layers l-1 and l, by l.
-    let mut between: Vec<Vec<&Seg>> = vec![Vec::new(); n];
-    for s in segs.iter().filter(|s| verts[s.a].layer != verts[s.b].layer) {
-        between[verts[s.b].layer].push(s);
-    }
-    let mut idx = vec![0usize; verts.len()];
-    for l in layers.iter() {
-        for (i, &v) in l.iter().enumerate() {
-            idx[v] = i;
-        }
-    }
-    let count = |idx: &[usize], list: &[&Seg]| -> usize {
-        let at = |s: &Seg| {
-            (idx[s.a] as f64 + s.a_off.max(0) as f64 * 0.01, idx[s.b] as f64 + s.b_off.max(0) as f64 * 0.01)
-        };
-        let mut c = 0;
-        for i in 0..list.len() {
-            let a = at(list[i]);
-            for t in &list[i + 1..] {
-                let b = at(t);
-                if (a.0 - b.0) * (a.1 - b.1) < 0.0 {
-                    c += 1;
-                }
-            }
-        }
-        c
-    };
+    let mut idx = places(verts, layers);
     for _ in 0..4 {
         let mut better = false;
         for l in 1..n - 1 {
@@ -741,9 +720,9 @@ fn transpose(verts: &[Vert], segs: &[Seg], layers: &mut [Vec<usize>], above: &Ha
                 if above.contains(&(u, v)) {
                     continue;
                 }
-                let was = count(&idx, &between[l]) + count(&idx, &between[l + 1]);
+                let was = crossed(&idx, &between[l]) + crossed(&idx, &between[l + 1]);
                 idx.swap(u, v);
-                let now = count(&idx, &between[l]) + count(&idx, &between[l + 1]);
+                let now = crossed(&idx, &between[l]) + crossed(&idx, &between[l + 1]);
                 if now < was {
                     layers[l].swap(i, i + 1);
                     better = true;
@@ -775,32 +754,41 @@ fn constrained_sort(layer: &[usize], key: &[f64], above: &HashSet<(usize, usize)
     out
 }
 
-/// Pairs of segments between the same two layers that cross, by order.
-fn crossings(verts: &[Vert], segs: &[Seg], layers: &[Vec<usize>]) -> usize {
-    let mut idx = vec![0usize; verts.len()];
+/// The segments between layers l-1 and l, by l.
+fn between<'a>(verts: &[Vert], segs: &'a [Seg], layers: usize) -> Vec<Vec<&'a Seg>> {
+    let mut between = vec![Vec::new(); layers];
+    for s in segs.iter().filter(|s| verts[s.a].layer != verts[s.b].layer) {
+        between[verts[s.b].layer].push(s);
+    }
+    between
+}
+
+/// Each of `verts` vertices' place in its layer.
+fn places(verts: usize, layers: &[Vec<usize>]) -> Vec<usize> {
+    let mut idx = vec![0; verts];
     for l in layers {
         for (i, &v) in l.iter().enumerate() {
             idx[v] = i;
         }
     }
-    let mut by_layer: BTreeMap<usize, Vec<(f64, f64)>> = BTreeMap::new();
-    for s in segs.iter().filter(|s| verts[s.a].layer != verts[s.b].layer) {
-        let fa = idx[s.a] as f64 + s.a_off.max(0) as f64 * 0.01;
-        let fb = idx[s.b] as f64 + s.b_off.max(0) as f64 * 0.01;
-        by_layer.entry(verts[s.b].layer).or_default().push((fa, fb));
-    }
-    let mut count = 0;
-    for list in by_layer.values() {
-        for i in 0..list.len() {
-            for j in i + 1..list.len() {
-                let (a, b) = (list[i], list[j]);
-                if (a.0 - b.0) * (a.1 - b.1) < 0.0 {
-                    count += 1;
-                }
+    idx
+}
+
+/// Pairs of `list`'s segments, between the same two layers, that cross
+/// with vertices at `idx`.
+fn crossed(idx: &[usize], list: &[&Seg]) -> usize {
+    let at = |s: &Seg| (idx[s.a] as f64 + s.a_off.max(0) as f64 * 0.01, idx[s.b] as f64 + s.b_off.max(0) as f64 * 0.01);
+    let mut c = 0;
+    for i in 0..list.len() {
+        let a = at(list[i]);
+        for t in &list[i + 1..] {
+            let b = at(t);
+            if (a.0 - b.0) * (a.1 - b.1) < 0.0 {
+                c += 1;
             }
         }
     }
-    count
+    c
 }
 
 #[allow(clippy::too_many_arguments)]
