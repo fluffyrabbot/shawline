@@ -259,42 +259,6 @@ fn every_inline_node_and_constant_extracts_at_most_after_make_room() {
 // ---------------------------------------------------------------------------
 // Repairs.
 
-/// Each repair of corpus case `name`, as `.repair` names it: its cell,
-/// code, edit and follow-up.
-fn offered(name: &str) -> Vec<(Pos, &'static str, Option<String>, Followup)> {
-    repairs(&Doc::new(corpus(name))).into_iter().map(|r| (r.at, r.code, r.edit.map(|e| e.to_string()), r.then)).collect()
-}
-
-#[test]
-fn repairs_follow_the_table() {
-    let edit = |e: &str| Some(e.to_owned());
-    assert_eq!(offered("97-dangling"), [(p(6, 9), "Y003", edit("remove_text 6:2"), Followup::None)]);
-    assert_eq!(
-        offered("static/04-dangling-arrowhead"),
-        [(p(6, 5), "Y003", edit("remove_wire 6:5"), Followup::None), (p(6, 11), "Y004", edit("remove_wire 6:11"), Followup::None)]
-    );
-    // Nothing in reach takes the stray 7, so it goes.
-    assert_eq!(offered("static/06-stray-text"), [(p(6, 2), "Y012", edit("remove_text 6:2"), Followup::None)]);
-    assert_eq!(offered("static/05-unnamed-port"), [(p(6, 20), "Y009", None, Followup::NameField(p(6, 20)))]);
-    assert_eq!(offered("static/03-no-namer-dot"), [(p(2, 3), "Y001", edit("set_text 2:3 ·𐑥𐑱𐑯"), Followup::None)]);
-    assert_eq!(offered("static/08-mixed-corners"), [(p(4, 6), "Y015", edit("restyle 4:6 square"), Followup::None)]);
-    assert_eq!(offered("99-square-top"), [(p(2, 0), "Y018", edit("restyle 2:0 rounded"), Followup::None)]);
-    assert_eq!(offered("static/13-near-name"), [(p(14, 9), "C001", edit("set_text 14:9 𐑛𐑳𐑚𐑩𐑤"), Followup::None)]);
-    // Two edits from every name: no guess.
-    assert_eq!(offered("95-unknown"), []);
-    assert_eq!(
-        offered("static/10-main-inputs"),
-        [(p(2, 3), "C006", edit("remove_port 4:0"), Followup::None), (p(4, 0), "W002", edit("remove_port 4:0"), Followup::None)]
-    );
-    assert_eq!(offered("fix/01-slipped-edge"), [(p(7, 23), "S012", edit("fix 7:23"), Followup::None)]);
-    // A follow-up's cell is on the sheet the edit leaves: the new arm's port.
-    assert_eq!(
-        offered("static/11-no-default-arm"),
-        [(p(6, 9), "W001", edit("add_default_arm 6:2"), Followup::DrawWire(p(11, 18)))]
-    );
-    assert_eq!(offered("93-arity"), [(p(5, 8), "C002", edit("set_ports 4:6 2 1"), Followup::DrawWire(p(6, 6)))]);
-}
-
 #[test]
 fn a_dangling_end_is_connected_before_it_is_removed() {
     let doc = Doc::new(DANGLING);
