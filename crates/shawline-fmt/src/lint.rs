@@ -55,12 +55,25 @@ fn short_wires(diagram: &Diagram, found: &mut Vec<Diagnostic>) {
 
 /// L003: a wire that bends too often between a source and a sink.
 fn bends(diagram: &Diagram, found: &mut Vec<Diagnostic>) {
+    for (w, most) in diagram.wires.iter().zip(wire_bends(diagram)) {
+        if let Some(n) = most.filter(|&n| n > THRESHOLDS.max_bends) {
+            let message = format!("wire bends {n} times between its source and a sink");
+            found.push(Diagnostic::new(w.cells[0], "L003", message));
+        }
+    }
+}
+
+/// For each wire, the most bends between one of its sources and one of
+/// its sinks, counting a turn into or out of the ports at either end:
+/// what `L003` holds to a limit, and what a layout's score counts. `None`
+/// for a wire with no path from a source to a sink.
+pub fn wire_bends(diagram: &Diagram) -> Vec<Option<usize>> {
     let arrow_dir: HashMap<Pos, (PortKind, Dir)> = diagram
         .boxes
         .iter()
         .flat_map(|b| b.ports.iter().map(|p| (p.pos, (p.kind, p.dir))))
         .collect();
-    for w in &diagram.wires {
+    let most = |w: &Wire| {
         let (mut sources, mut sinks) = (Vec::new(), Vec::new());
         for e in &w.ends {
             match e.kind {
@@ -78,18 +91,15 @@ fn bends(diagram: &Diagram, found: &mut Vec<Diagnostic>) {
         // Each search covers the whole wire, and a wire half drawn can have
         // many sources and no sink.
         if sinks.is_empty() {
-            continue;
+            return None;
         }
-        let most = sources
+        sources
             .iter()
             .filter_map(|s| Paths::from(diagram, w, s))
             .flat_map(|paths| sinks.iter().filter_map(move |k| paths.bends(k)))
-            .max();
-        if let Some(n) = most.filter(|&n| n > THRESHOLDS.max_bends) {
-            let message = format!("wire bends {n} times between its source and a sink");
-            found.push(Diagnostic::new(w.cells[0], "L003", message));
-        }
-    }
+            .max()
+    };
+    diagram.wires.iter().map(most).collect()
 }
 
 /// The paths through wire `w` from one of its sources, found breadth
