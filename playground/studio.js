@@ -830,7 +830,8 @@ export class Studio {
       this.host.changed();
       return true;
     }
-    switch (e.key) {
+    // A letter's case matters only to I, O, R and C, which read `e.key`.
+    switch (e.key.length === 1 ? e.key.toLowerCase() : e.key) {
       case "]":
       case "[":
         if (e.shiftKey) this.extend(e.key === "[");
@@ -842,23 +843,18 @@ export class Studio {
         this.extend(e.key === "{");
         return true;
       case "s":
-      case "S":
         this.startSketch("select");
         return true;
       case "m":
-      case "M":
         this.startExtract();
         return true;
       case "f":
-      case "F":
         this.repairHere();
         return true;
       case "t":
-      case "T":
         this.tidy();
         return true;
       case "n":
-      case "N":
         this.inline();
         return true;
       case "Enter": {
@@ -868,7 +864,6 @@ export class Studio {
         return true;
       }
       case "w":
-      case "W":
         this.startWiring();
         return true;
       case "/": {
@@ -877,22 +872,17 @@ export class Studio {
         return true;
       }
       case "b":
-      case "B":
         this.startSketch();
         return true;
       case "p":
-      case "P":
         if (this.cursor) this.addPort(this.cursor);
         else this.host.status("P adds a port at the cursor: move it onto a box's border.", "hint");
         return true;
       case "a":
-      case "A":
         this.addArm();
         return true;
       case "i":
-      case "I":
       case "o":
-      case "O":
         this.stepPorts(e.key.toLowerCase() === "i" ? "inputs" : "outputs", e.key === e.key.toUpperCase() ? -1 : 1);
         return true;
       case "Escape":
@@ -909,9 +899,7 @@ export class Studio {
         this.host.help();
         return true;
       case "r":
-      case "R":
       case "c":
-      case "C":
         this.room(e.key.toLowerCase() === "r" ? "row" : "column", e.key === e.key.toUpperCase() ? "delete" : "insert");
         return true;
       case "+":
