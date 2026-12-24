@@ -350,7 +350,7 @@ impl<'a> Mover<'a> {
                     return Err(refuse(RefusalKind::Blocked(Blockage::Edge), why));
                 }
                 if new_rect.bottom > bottom {
-                    let why = "the box would cross into the next arm; try a shorter moves arm";
+                    let why = "the box would cross into the next arm; try a shorter move";
                     return Err(refuse(RefusalKind::Blocked(Blockage::NoRoom), why));
                 }
                 Rect { top, left: r.left + 1, bottom, right: r.right - 1 }
@@ -542,7 +542,7 @@ impl<'a> Mover<'a> {
         let below = parent.dividers.iter().map(|d| d.row).filter(|&d| d > rect.bottom).min();
         let (top, bottom) = (above.unwrap_or(r.top) + 1, below.unwrap_or(r.bottom) - 1);
         if new_rect.top < top || new_rect.bottom > bottom {
-            return Err(no_room("the box would cross into the next arm; try a shorter moves arm"));
+            return Err(no_room("the box would cross into the next arm; try a shorter move"));
         }
         let region = Rect { top, left: r.left + 1, bottom, right: r.right - 1 };
 
