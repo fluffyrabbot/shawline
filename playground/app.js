@@ -363,6 +363,14 @@ function showFailure(error) {
 addEventListener("error", (e) => showFailure(e.error ?? e.message));
 addEventListener("unhandledrejection", (e) => showFailure(e.reason));
 
+/** Calls `enter` when the pointer or the focus comes to `button`, and `leave` when it goes. */
+function hovering(button, enter, leave) {
+  button.addEventListener("pointerenter", enter);
+  button.addEventListener("focus", enter);
+  button.addEventListener("pointerleave", leave);
+  button.addEventListener("blur", leave);
+}
+
 /** A new element; a button never submits a form. */
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -473,10 +481,7 @@ function fixButton(repair, i) {
   // A repair that is all follow-up has no ghost, but takes another's away.
   const enter = () => (highlight(i, true), repairGhost.enter((done) => repair.edit && fits() && done(studio.trial(repair.edit))));
   const leave = () => (highlight(i, false), repairGhost.leave());
-  button.addEventListener("pointerenter", enter);
-  button.addEventListener("focus", enter);
-  button.addEventListener("pointerleave", leave);
-  button.addEventListener("blur", leave);
+  hovering(button, enter, leave);
   button.addEventListener("click", (e) => {
     // The row's own click jumps to the cell in the text.
     e.stopPropagation();
@@ -1166,10 +1171,7 @@ function offerRoom(refusal, edit, then) {
   const added = roomed.inserted.map((i) => `${i.count} ${i.axis}${i.count > 1 ? "s" : ""}`).join(" and ");
   button.title = added ? `Insert ${added} so this fits` : "Insert room so this fits";
   button.addEventListener("pointerdown", (e) => e.stopPropagation());
-  button.addEventListener("pointerenter", () => ghost.classList.add("shown"));
-  button.addEventListener("pointerleave", () => ghost.classList.remove("shown"));
-  button.addEventListener("focus", () => ghost.classList.add("shown"));
-  button.addEventListener("blur", () => ghost.classList.remove("shown"));
+  hovering(button, () => ghost.classList.add("shown"), () => ghost.classList.remove("shown"));
   button.addEventListener("click", (e) => {
     e.stopPropagation();
     const offer = room;
@@ -2436,10 +2438,7 @@ for (const type of ["keydown", "pointerdown", "click"]) {
 function layoutButton(button, edit, press) {
   const enter = () => layoutGhost?.enter((done) => studio.layout(edit, done));
   const leave = () => layoutGhost?.leave();
-  button.addEventListener("pointerenter", enter);
-  button.addEventListener("focus", enter);
-  button.addEventListener("pointerleave", leave);
-  button.addEventListener("blur", leave);
+  hovering(button, enter, leave);
   Object.assign(button.dataset, { layout: JSON.stringify(edit), label: button.textContent });
   labelLayout(button);
   // Enter held down would press it, stop it and press it again.
