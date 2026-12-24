@@ -73,13 +73,7 @@ fn dip(grid: &Grid, diagram: &Diagram, a: Pos, fwd: Dir, side: Dir) -> Option<Ed
 
 #[cfg(test)]
 mod tests {
-    use crate::format;
-    use shawline_grid::Grid;
-
-    fn fmt(src: &str) -> String {
-        let grid = Grid::parse(src).unwrap();
-        format(&grid, &shawline_shape::recognize(&grid))
-    }
+    use crate::tests::fmt;
 
     #[test]
     fn horizontal_dip() {

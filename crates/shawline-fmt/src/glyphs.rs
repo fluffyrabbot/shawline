@@ -93,12 +93,7 @@ pub(crate) fn canonical(s: Stroke, rounded: bool) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::format;
-
-    fn fmt(src: &str) -> String {
-        let grid = Grid::parse(src).unwrap();
-        format(&grid, &shawline_shape::recognize(&grid))
-    }
+    use crate::tests::fmt;
 
     #[test]
     fn ascii_node_becomes_square() {

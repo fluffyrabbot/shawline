@@ -217,7 +217,8 @@ fn repair(grid: &Grid, diagram: &Diagram) -> Canvas {
 mod tests {
     use super::*;
 
-    fn fmt(src: &str) -> String {
+    /// `src` formatted, for every module's tests.
+    pub(crate) fn fmt(src: &str) -> String {
         let grid = Grid::parse(src).unwrap();
         format(&grid, &shawline_shape::recognize(&grid))
     }
