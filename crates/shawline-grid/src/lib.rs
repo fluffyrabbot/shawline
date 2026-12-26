@@ -151,17 +151,60 @@ impl Grid {
         for (r, line) in body.split('\n').enumerate() {
             let text = line.strip_suffix('\r').unwrap_or(line);
             let mut row = Vec::with_capacity(text.len());
-            for (c, (b, ch)) in text.char_indices().enumerate() {
-                let kind = match ch {
-                    '\t' => Some(GridErrorKind::Tab),
-                    '\r' => Some(GridErrorKind::StrayCarriageReturn),
-                    _ if classify(ch).is_none() => Some(GridErrorKind::OutsideRepertoire(ch)),
-                    _ => None,
-                };
-                if let Some(kind) = kind {
-                    errors.push(GridError { pos: Pos::new(r, c), byte: start + b, kind });
+            let mut chars = text.char_indices().enumerate().peekable();
+            while let Some((c, (b, ch))) = chars.next() {
+                match ch {
+                    '\t' => {
+                        errors.push(GridError {
+                            pos: Pos::new(r, c),
+                            byte: start + b,
+                            kind: GridErrorKind::Tab,
+                        });
+                        row.push(ch);
+                    }
+                    '\r' => {
+                        errors.push(GridError {
+                            pos: Pos::new(r, c),
+                            byte: start + b,
+                            kind: GridErrorKind::StrayCarriageReturn,
+                        });
+                        row.push(ch);
+                    }
+                    // Standalone lowercase `v` stays the ▼ stroke fallback (SPEC §2);
+                    // a `v` adjacent to another ASCII letter joins the Latin run.
+                    _ if ch.is_ascii_alphabetic()
+                        && (ch != 'v'
+                            || chars
+                                .peek()
+                                .is_some_and(|(_, (_, next))| next.is_ascii_alphabetic())) =>
+                    {
+                        let mut word = String::new();
+                        word.push(ch);
+                        row.push(ch);
+                        while let Some(&(_, (_, next))) = chars.peek() {
+                            if !next.is_ascii_alphabetic() {
+                                break;
+                            }
+                            chars.next();
+                            word.push(next);
+                            row.push(next);
+                        }
+                        errors.push(GridError {
+                            pos: Pos::new(r, c),
+                            byte: start + b,
+                            kind: GridErrorKind::LatinRun(word),
+                        });
+                    }
+                    _ if classify(ch).is_none() => {
+                        errors.push(GridError {
+                            pos: Pos::new(r, c),
+                            byte: start + b,
+                            kind: GridErrorKind::OutsideRepertoire(ch),
+                        });
+                        row.push(ch);
+                    }
+                    _ => row.push(ch),
                 }
-                row.push(ch);
             }
             line_starts.push(start);
             rows.push(row);
@@ -218,6 +261,8 @@ pub struct GridError {
 pub enum GridErrorKind {
     Tab,
     StrayCarriageReturn,
+    /// A run of ASCII Latin letters outside the repertoire.
+    LatinRun(String),
     OutsideRepertoire(char),
 }
 
@@ -232,18 +277,22 @@ impl GridErrorKind {
         match self {
             GridErrorKind::Tab => "G001",
             GridErrorKind::StrayCarriageReturn => "G002",
-            GridErrorKind::OutsideRepertoire(_) => "G003",
+            GridErrorKind::LatinRun(_) | GridErrorKind::OutsideRepertoire(_) => "G003",
         }
     }
 }
 
 impl fmt::Display for GridErrorKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match *self {
+        match self {
             GridErrorKind::Tab => f.write_str("tab; use spaces"),
             GridErrorKind::StrayCarriageReturn => f.write_str("stray carriage return"),
+            GridErrorKind::LatinRun(word) => write!(
+                f,
+                "Latin text {word:?} is outside the repertoire; type the word's keys with transliteration"
+            ),
             GridErrorKind::OutsideRepertoire(ch) => {
-                write!(f, "{ch:?} (U+{:04X}) is outside the repertoire", ch as u32)
+                write!(f, "{ch:?} (U+{:04X}) is outside the repertoire", *ch as u32)
             }
         }
     }
@@ -335,8 +384,28 @@ mod tests {
         let errors = Grid::parse("𐑐\n\tab").unwrap_err();
         let kinds: Vec<_> = errors.iter().map(|e| (e.pos, e.kind.clone())).collect();
         assert_eq!(kinds[0], (Pos::new(1, 0), GridErrorKind::Tab));
-        assert_eq!(kinds[1], (Pos::new(1, 1), GridErrorKind::OutsideRepertoire('a')));
+        assert_eq!(kinds[1], (Pos::new(1, 1), GridErrorKind::LatinRun("ab".into())));
         assert_eq!(errors[0].byte, "𐑐\n".len());
+    }
+
+    #[test]
+    fn groups_latin_runs_and_keeps_standalone_v() {
+        assert!(Grid::parse("│v│\nv\nv1\n").is_ok());
+        let errors = Grid::parse("hello even value a!b é\n").unwrap_err();
+        let kinds: Vec<_> = errors.iter().map(|e| (e.pos.col, e.kind.clone())).collect();
+        assert_eq!(
+            kinds,
+            [
+                (0, GridErrorKind::LatinRun("hello".into())),
+                (6, GridErrorKind::LatinRun("even".into())),
+                (11, GridErrorKind::LatinRun("value".into())),
+                (17, GridErrorKind::LatinRun("a".into())),
+                (18, GridErrorKind::OutsideRepertoire('!')),
+                (19, GridErrorKind::LatinRun("b".into())),
+                (21, GridErrorKind::OutsideRepertoire('é')),
+            ]
+        );
+        assert!(errors[0].kind.to_string().contains("transliteration"));
     }
 
     #[test]

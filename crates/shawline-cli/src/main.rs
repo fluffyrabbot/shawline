@@ -11,32 +11,41 @@ use shawline_render::{Paper, Poster, Theme};
 /// Where Studio is published (PLAN P12, Hosting): a link opens there.
 const STUDIO_URL: &str = "https://fluffyrabbot.github.io/shawline/";
 
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 const HELP: &str = "Shawline, ·𐑖𐑷𐑤𐑲𐑯 (shawlien): a dataflow language you draw.
 
 usage: shawline <command> [flags] <file.shaw>
        shawline --help
+       shawline --version
 
 commands:
-  check     report diagnostics
-  run       check, then run ·𐑥𐑱𐑯 (mayn), the main definition, and print its
-            outputs
-  fmt       print the canonical form (--fix: also move slipped border cells
-            home; --relayout: draw the sheet afresh by automatic layout,
-            keeping its program; --write: rewrite the file in place)
-  render    print an SVG drawing with each word's reading in a strip under
-            its row (--dark: the dark theme)
-  poster    print the drawing as an SVG poster on a paper page, titled with
-            its definitions' names (--paper a4, a3 or letter, A4 if not
-            given; --dark: the dark theme)
-  link      print a link that opens the sheet's text in Studio, exactly as
-            the file holds it
-  diagram   print the recognized diagram
-  ast       print the syntax tree
-  asm       print the compiled bytecode as .shawasm
+  check      report diagnostics
+  run        check, then run ·𐑥𐑱𐑯 (mayn), the main definition, and print its
+             outputs
+  fmt        print the canonical form (--fix: also move slipped border cells
+             home; --relayout: draw the sheet afresh by automatic layout,
+             keeping its program; --write: rewrite the file in place)
+  render     print an SVG drawing with each word's reading in a strip under
+             its row (--dark: the dark theme)
+  poster     print the drawing as an SVG poster on a paper page, titled with
+             its definitions' names (--paper a4, a3 or letter, A4 if not
+             given; --dark: the dark theme)
+  link       print a link that opens the sheet's text in Studio, exactly as
+             the file holds it
+
+dumps:
+  diagram    print the recognized diagram
+  ast        print the syntax tree
+  asm        print the compiled bytecode as .shawasm
 
 flags:
-  --plain   leave out the readings, in messages and in the drawing
-  --help    print this help
+  --plain    leave out the readings, in messages and in the drawing
+  --help     print this help (-h)
+  --version  print the version (-V)
+
+example:
+  shawline run corpus/03-double.shaw
 
 Messages follow each Shavian word with its reading, how it sounds, as in
 ·𐑥𐑱𐑯 (mayn). The language is described in docs/SPEC.md.
@@ -51,6 +60,10 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") || args.first().is_some_and(|a| a == "help") {
         print!("{HELP}");
+        return ExitCode::SUCCESS;
+    }
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("shawline {VERSION}");
         return ExitCode::SUCCESS;
     }
     let mut flags: Vec<&str> = Vec::new();

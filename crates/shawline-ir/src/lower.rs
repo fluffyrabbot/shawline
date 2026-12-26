@@ -38,7 +38,11 @@ pub fn lower(sheet: &Sheet) -> (Option<Program>, Vec<Diagnostic>) {
 
     let main = defs.get(MAIN).copied();
     match main {
-        None => diags.push(Diagnostic::new(Pos::new(0, 0), "C005", "no ·𐑥𐑱𐑯")),
+        None => diags.push(Diagnostic::new(
+            Pos::new(0, 0),
+            "C005",
+            "no ·𐑥𐑱𐑯: a run starts at a definition named ·𐑥𐑱𐑯",
+        )),
         Some(m) => {
             let d = &sheet.definitions[m as usize];
             if !d.inputs.is_empty() {

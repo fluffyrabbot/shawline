@@ -299,7 +299,7 @@ fn diagnostics_for_valid_and_invalid_programs() {
     // Grid errors come through too, and edits re-check.
     let diags = client.change("abc\n".into());
     let codes: Vec<&Value> = diags.iter().map(|d| &d["code"]).collect();
-    assert_eq!(codes, ["G003", "G003", "G003"]);
+    assert_eq!(codes, ["G003"]);
 }
 
 #[test]
