@@ -18,7 +18,7 @@ use std::cell::OnceCell;
 use std::fmt;
 
 use shawline_grid::{Diagnostic, Grid, Pos};
-use shawline_ir::SheetTrace;
+use shawline_ir::{SheetStepTrace, SheetTrace};
 use shawline_ir::ir::Program;
 use shawline_shape::Diagram;
 use shawline_syntax::ast::Sheet;
@@ -165,6 +165,12 @@ impl Doc {
         Some(shawline_ir::trace(self.sheet()?, self.program()?, steps))
     }
 
+    /// Bounded step-through execution events mapped onto the drawing in SPEC
+    /// §10 evaluation order (PLAN P13). `None` when there is no program.
+    pub fn step_trace(&self, steps: u64, max_events: usize) -> Option<SheetStepTrace> {
+        Some(shawline_ir::step_trace(self.sheet()?, self.program()?, steps, max_events))
+    }
+
     /// The canonical form of the text (SPEC §11). `None` when the text has
     /// grid errors.
     pub fn formatted(&self) -> Option<&str> {
@@ -267,6 +273,9 @@ mod tests {
         assert_eq!(printed.join("\n") + "\n", include_str!("../../../corpus/03-double.out"));
         let trace = doc.trace(TRACE_STEPS).unwrap();
         assert!(!trace.stopped && trace.error.is_none() && !trace.wires.is_empty());
+        let stepped = doc.step_trace(TRACE_STEPS, 1000).unwrap();
+        assert!(!stepped.stopped && !stepped.truncated && stepped.error.is_none());
+        assert!(!stepped.events.is_empty() && stepped.steps > 0);
     }
 
     #[test]

@@ -6,7 +6,7 @@ use shawline_grid::{Code, Diagnostic, Pos};
 
 use crate::MALFORMED;
 use crate::bytecode::{FuncId, Instr, Module, Prim, Reg, Value};
-use crate::record::Recorder;
+use crate::record::{Recorder, StepRecorder};
 use crate::value::{equal, heap, printed_len};
 use crate::verify::verify;
 
@@ -71,7 +71,12 @@ pub(crate) fn execute(
     module: &Module,
     limits: Limits,
 ) -> Result<(Vec<Value>, usize), Diagnostic> {
-    match dispatch::<false>(module, limits, &mut Recorder::default()) {
+    match dispatch::<false, false>(
+        module,
+        limits,
+        &mut Recorder::default(),
+        &mut StepRecorder::default(),
+    ) {
         Ok(done) => Ok(done),
         Err(Halt::Error(e)) => Err(e),
         Err(Halt::Stopped) => unreachable!("an untraced run has no step budget"),
@@ -81,7 +86,7 @@ pub(crate) fn execute(
 /// Why a run ended without results.
 pub(crate) enum Halt {
     Error(Diagnostic),
-    /// A traced run used up its steps.
+    /// A traced or stepped run used up its steps.
     Stopped,
 }
 
@@ -91,13 +96,14 @@ impl From<Diagnostic> for Halt {
     }
 }
 
-/// The one dispatch loop behind [`run`] and [`crate::run_traced`]. With
-/// `TRACE` false every recording branch is a constant and compiles away, so
-/// `rec` is never touched.
-pub(crate) fn dispatch<const TRACE: bool>(
+/// The one dispatch loop behind [`run`], [`crate::run_traced`], and
+/// [`crate::step_through`]. With `TRACE` and `STEP` false every recording
+/// branch is a constant and compiles away.
+pub(crate) fn dispatch<const TRACE: bool, const STEP: bool>(
     module: &Module,
     limits: Limits,
     rec: &mut Recorder,
+    step_rec: &mut StepRecorder,
 ) -> Result<(Vec<Value>, usize), Halt> {
     verify(module).map_err(|e| {
         let f = e.func.map(|i| &module.functions[i]);
@@ -125,12 +131,27 @@ pub(crate) fn dispatch<const TRACE: bool>(
         if TRACE && !rec.tick() {
             return Err(Halt::Stopped);
         }
+        if STEP && !step_rec.tick() {
+            return Err(Halt::Stopped);
+        }
         let r = |reg: Reg| base + reg as usize;
         match f.code[pc] {
             Instr::Const { dst, idx } => {
                 regs[r(dst)] = f.consts[idx as usize].clone();
                 if TRACE {
                     rec.write(running(&frames), pc, 0, &regs[r(dst)]);
+                }
+                if STEP {
+                    step_rec.emit(
+                        frames.len() - 1,
+                        running(&frames),
+                        pc,
+                        f.spans[pc],
+                        crate::trace::StepKind::Const {
+                            output: 0,
+                            value: regs[r(dst)].clone(),
+                        },
+                    );
                 }
                 pc += 1;
             }
@@ -139,10 +160,25 @@ pub(crate) fn dispatch<const TRACE: bool>(
                 if TRACE {
                     rec.write(running(&frames), pc, 0, &regs[r(dst)]);
                 }
+                if STEP {
+                    step_rec.emit(
+                        frames.len() - 1,
+                        running(&frames),
+                        pc,
+                        f.spans[pc],
+                        crate::trace::StepKind::Move { value: regs[r(dst)].clone() },
+                    );
+                }
                 pc += 1;
             }
             Instr::Prim { prim, dst, src } => {
                 let (a, b) = (&regs[r(src[0])], &regs[r(src[1])]);
+                let inputs = if STEP {
+                    let arity = prim.arity().0 as usize;
+                    (0..arity).map(|i| regs[r(src[i])].clone()).collect()
+                } else {
+                    Vec::new()
+                };
                 let (x, y) = apply(prim, a, b, limits.cells)
                     .map_err(|(code, msg)| Diagnostic::new(f.spans[pc], code, msg))?;
                 if matches!(prim, Prim::Pair | Prim::Prepend | Prim::Show)
@@ -162,6 +198,19 @@ pub(crate) fn dispatch<const TRACE: bool>(
                         rec.write(func, pc, 1, &regs[r(dst[1])]);
                     }
                 }
+                if STEP {
+                    let mut outputs = vec![regs[r(dst[0])].clone()];
+                    if two {
+                        outputs.push(regs[r(dst[1])].clone());
+                    }
+                    step_rec.emit(
+                        frames.len() - 1,
+                        running(&frames),
+                        pc,
+                        f.spans[pc],
+                        crate::trace::StepKind::Prim { prim, inputs, outputs },
+                    );
+                }
                 pc += 1;
             }
             Instr::Call { func, base: args, argc, dst } => {
@@ -171,6 +220,16 @@ pub(crate) fn dispatch<const TRACE: bool>(
                 if frames.len() > limits.frames || regs.len() + needed > limits.registers {
                     let message = format!("call stack exhausted {} calls deep", frames.len());
                     return Err(Diagnostic::new(f.spans[pc], "R007", message).into());
+                }
+                if STEP {
+                    let call_args = regs[r(args)..r(args) + argc as usize].to_vec();
+                    step_rec.emit(
+                        frames.len() - 1,
+                        running(&frames),
+                        pc,
+                        f.spans[pc],
+                        crate::trace::StepKind::Call { callee: func, args: call_args },
+                    );
                 }
                 frames.last_mut().expect("a running frame").pc = pc + 1;
                 f = &module.functions[func as usize];
@@ -195,6 +254,18 @@ pub(crate) fn dispatch<const TRACE: bool>(
                 if TRACE {
                     rec.tail(frames.len(), running(&frames), pc, func, &scratch);
                 }
+                if STEP {
+                    step_rec.emit(
+                        frames.len() - 1,
+                        running(&frames),
+                        pc,
+                        f.spans[pc],
+                        crate::trace::StepKind::TailCall {
+                            callee: func,
+                            args: scratch.clone(),
+                        },
+                    );
+                }
                 regs.truncate(base);
                 regs.append(&mut scratch);
                 f = &module.functions[func as usize];
@@ -214,10 +285,34 @@ pub(crate) fn dispatch<const TRACE: bool>(
                     if TRACE {
                         rec.ret(1, &scratch, None);
                     }
+                    if STEP {
+                        step_rec.emit(
+                            0,
+                            done.func,
+                            pc,
+                            f.spans[pc],
+                            crate::trace::StepKind::Return {
+                                results: scratch.clone(),
+                                caller: None,
+                            },
+                        );
+                    }
                     return Ok((mem::take(&mut scratch), peak));
                 };
                 if TRACE {
                     rec.ret(frames.len() + 1, &scratch, Some((caller.func, caller.pc - 1)));
+                }
+                if STEP {
+                    step_rec.emit(
+                        frames.len(),
+                        done.func,
+                        pc,
+                        f.spans[pc],
+                        crate::trace::StepKind::Return {
+                            results: scratch.clone(),
+                            caller: Some((caller.func, (caller.pc - 1) as u32)),
+                        },
+                    );
                 }
                 f = &module.functions[caller.func as usize];
                 base = caller.base;
@@ -227,15 +322,44 @@ pub(crate) fn dispatch<const TRACE: bool>(
                     *slot = v;
                 }
             }
-            Instr::Jump { target } => pc = target as usize,
+            Instr::Jump { target } => {
+                if STEP {
+                    step_rec.emit(
+                        frames.len() - 1,
+                        running(&frames),
+                        pc,
+                        f.spans[pc],
+                        crate::trace::StepKind::Jump { target },
+                    );
+                }
+                pc = target as usize;
+            }
             Instr::JumpIfNe { src, idx, target } => {
-                pc = if equal(&regs[r(src)], &f.consts[idx as usize]) {
-                    pc + 1
-                } else {
-                    target as usize
-                };
+                let matched = equal(&regs[r(src)], &f.consts[idx as usize]);
+                if STEP {
+                    let selector = regs[r(src)].clone();
+                    let guard = f.consts[idx as usize].clone();
+                    let reason = (!matched).then(|| StepRecorder::guard_reason(&guard, &selector));
+                    step_rec.emit(
+                        frames.len() - 1,
+                        running(&frames),
+                        pc,
+                        f.spans[pc],
+                        crate::trace::StepKind::Guard { selector, guard, matched, reason },
+                    );
+                }
+                pc = if matched { pc + 1 } else { target as usize };
             }
             Instr::NoMatch => {
+                if STEP {
+                    step_rec.emit(
+                        frames.len() - 1,
+                        running(&frames),
+                        pc,
+                        f.spans[pc],
+                        crate::trace::StepKind::NoMatch,
+                    );
+                }
                 return Err(Diagnostic::new(f.spans[pc], "R005", "no arm matches").into());
             }
         }

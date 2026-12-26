@@ -14,7 +14,10 @@ mod verify;
 mod vm;
 
 pub use asm::{assemble, disassemble};
-pub use trace::{Traced, TracedOutput, run_traced, show};
+pub use trace::{
+    MAX_TRACE_EVENTS, StepEvent, StepKind, StepTrace, StopReason, Traced, TracedOutput,
+    run_traced, show, step_through,
+};
 pub use value::equal;
 pub use vm::{MAX_CELLS, MAX_FRAMES, MAX_OUTPUT, MAX_REGISTERS, run};
 

@@ -39,29 +39,59 @@ pub(crate) struct Site {
     pub tail: bool,
 }
 
+/// Which switch arm a `JumpIfNe` instruction tests.
+#[derive(Clone, Debug)]
+pub(crate) struct GuardSite {
+    pub path: Path,
+    pub inst: u32,
+    pub arm: usize,
+}
+
+/// Bytecode module together with instruction and switch-guard source maps.
+pub(crate) struct CompiledTrace {
+    pub module: bc::Module,
+    pub sites: Vec<Vec<Option<Site>>>,
+    pub guards: HashMap<(u32, u32), GuardSite>,
+}
+
 /// [`compile`], also giving, for each function and each of its bytecode
 /// instructions, the IR instruction it carries out. Moves, jumps and returns
 /// carry out none. An IR instruction after a tail-position switch is emitted
 /// once per arm, so several bytecode instructions may share a site.
 pub(crate) fn compile_mapped(program: &Program) -> (bc::Module, Vec<Vec<Option<Site>>>) {
-    let (functions, sites) = program
-        .functions
-        .iter()
-        .enumerate()
-        .map(|(i, f)| function(program, f, i as u32 != program.main))
-        .unzip();
+    let compiled = compile_traced(program);
+    (compiled.module, compiled.sites)
+}
+
+/// [`compile_mapped`], also reporting which switch arm each `JumpIfNe` tests.
+pub(crate) fn compile_traced(program: &Program) -> CompiledTrace {
+    let mut guards = HashMap::new();
+    let mut functions = Vec::with_capacity(program.functions.len());
+    let mut sites = Vec::with_capacity(program.functions.len());
+    for (i, f) in program.functions.iter().enumerate() {
+        let (func, func_sites, func_guards) = function(program, f, i as u32 != program.main);
+        for (instr, site) in func_guards {
+            guards.insert((i as u32, instr as u32), site);
+        }
+        functions.push(func);
+        sites.push(func_sites);
+    }
     let module = bc::Module {
         functions,
         main: program.main,
     };
-    (module, sites)
+    CompiledTrace {
+        module,
+        sites,
+        guards,
+    }
 }
 
 fn function(
     program: &Program,
     f: &Function,
     tail_calls: bool,
-) -> (bc::Function, Vec<Option<Site>>) {
+) -> (bc::Function, Vec<Option<Site>>, Vec<(usize, GuardSite)>) {
     let mut e = Emitter {
         program,
         tail_calls,
@@ -71,6 +101,7 @@ fn function(
         code: Vec::new(),
         spans: Vec::new(),
         sites: Vec::new(),
+        guards: Vec::new(),
         busy: Vec::new(),
         high: 0,
     };
@@ -95,7 +126,7 @@ fn function(
         code: e.code,
         spans: e.spans,
     };
-    (function, e.sites)
+    (function, e.sites, e.guards)
 }
 
 /// Where the block being emitted sits in the IR.
@@ -202,6 +233,8 @@ struct Emitter<'p> {
     spans: Vec<Pos>,
     /// Parallel to `code`.
     sites: Vec<Option<Site>>,
+    /// Guard instructions mapped to `(path, switch_inst, arm)`.
+    guards: Vec<(usize, GuardSite)>,
     /// Which registers hold a live value.
     busy: Vec<bool>,
     high: usize,
@@ -423,12 +456,12 @@ impl Emitter<'_> {
                         }
                         chain.extend_from_slice(deferred);
                         let arm = |a| scope.arm(i, a);
-                        self.switch(sel, arms, &arm_params, Ctx::Tail(&chain), inst.at, &arm);
+                        self.switch(sel, arms, &arm_params, Ctx::Tail(&chain), inst.at, scope, i, &arm);
                         return;
                     }
                     let outs: Vec<Reg> = (0..*outputs).map(|_| self.alloc()).collect();
                     let arm = |a| scope.arm(i, a);
-                    self.switch(sel, arms, &arm_params, Ctx::Join(&outs), inst.at, &arm);
+                    self.switch(sel, arms, &arm_params, Ctx::Join(&outs), inst.at, scope, i, &arm);
                     dying.iter().for_each(|&r| self.free(r));
                     outs
                 }
@@ -483,6 +516,7 @@ impl Emitter<'_> {
 
     /// Guarded arms test the selector in order; a failed test jumps to the
     /// next arm. The default arm, or `NoMatch`, comes last.
+    #[allow(clippy::too_many_arguments)]
     fn switch(
         &mut self,
         sel: Reg,
@@ -490,20 +524,32 @@ impl Emitter<'_> {
         params: &[Vec<Reg>],
         ctx: Ctx,
         at: Pos,
+        parent: &Scope,
+        inst: usize,
         scope: &dyn Fn(usize) -> Scope,
     ) {
         let mut to_end = Vec::new();
+        let switch_site = parent.site(inst, false);
         for (a, (arm, params)) in arms.iter().zip(params).enumerate() {
             let skip = arm.guard.as_ref().map(|g| {
                 let idx = self.constant(g);
-                self.emit(
+                let j = self.emit(
                     Instr::JumpIfNe {
                         src: sel,
                         idx,
                         target: 0,
                     },
                     at,
-                )
+                );
+                self.guards.push((
+                    j,
+                    GuardSite {
+                        path: switch_site.path.clone(),
+                        inst: switch_site.inst,
+                        arm: a,
+                    },
+                ));
+                j
             });
             // Arms are exclusive, so each starts from the same registers.
             let saved = self.busy.clone();

@@ -14,4 +14,4 @@ mod tests;
 
 pub use compile::compile;
 pub use lower::lower;
-pub use trace::{SheetTrace, trace};
+pub use trace::{SheetStep, SheetStepTrace, SheetTrace, UntakenArm, step_trace, trace};
