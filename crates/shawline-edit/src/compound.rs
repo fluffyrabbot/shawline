@@ -9,6 +9,7 @@ use shawline_grid::{Dir, Pos};
 use crate::canon::Sheets;
 use crate::mapped::{self, compose};
 use crate::model::{Model, no_sink, no_source};
+use crate::search::{self, Attempt, FEED_LEADS};
 use crate::sheet::Canvas;
 use crate::wiring::node_rect;
 use crate::{Blockage, Edited, NewSource, Placed, Refusal, RefusalKind, connect, disconnect, place_node};
@@ -42,18 +43,14 @@ pub(crate) fn place_connected(
     // The first input lands on the drop row, with the box's top border
     // above it. A drop a row or two off the source's row tries level with
     // the source first, so the new wire runs straight instead of jogging.
-    let rows = if from.row != at.row && from.row.abs_diff(at.row) <= 2 { vec![from.row, at.row] } else { vec![at.row] };
-    let mut unwired: Option<Refusal> = None;
-    let mut unplaced: Option<Refusal> = None;
-    for row in rows {
+    let rows = search::place_rows(from.row, at.row);
+    let limit = rows.len();
+    search::first_fit(rows, limit, |row| {
         let corner = Pos::new(row.saturating_sub(1), at.col);
         let placed = match place_node(doc, corner, word, inputs, outputs) {
             Ok(placed) => placed,
             // The drop row is tried last; its refusal is the one to show.
-            Err(refusal) => {
-                unplaced = Some(refusal);
-                continue;
-            }
+            Err(refusal) => return Err(Attempt::Unplaced(Some(refusal))),
         };
         // A node flush against what lies right of it leaves its outputs no
         // cell for a wire, so the next gesture would be refused (the tour's
@@ -71,20 +68,15 @@ pub(crate) fn place_connected(
         match connect(&placed.doc, source, placed.inputs[0]) {
             Ok(wired) => {
                 let map = compose(&placed.map, &wired.map);
-                return Ok(Edited { doc: wired.doc, map, tidied: placed.tidied });
+                Ok(Edited { doc: wired.doc, map, tidied: placed.tidied })
             }
-            Err(refusal) => {
-                unwired.get_or_insert(refusal);
-            }
+            Err(refusal) => Err(Attempt::Unwired(refusal)),
         }
-    }
-    match unwired {
-        Some(r) => {
-            let reason = format!("nothing placed: the new node couldn't be wired in ({})", r.reason);
-            Err(Refusal { at, reason, ..r })
-        }
-        None => Err(unplaced.expect("every row was tried and refused")),
-    }
+    })
+    .map_err(|no_fit| match no_fit.first_unwired {
+        Some(r) => unwired_refusal(at, "new node", r),
+        None => no_fit.last_unplaced.expect("every row was tried and refused"),
+    })
 }
 
 /// Whether every output of a placed node has a blank cell to its right,
@@ -94,9 +86,10 @@ fn has_room(placed: &Placed) -> bool {
     placed.outputs.iter().all(|&tee| grid.get(Pos::new(tee.row, tee.col + 1)) == ' ')
 }
 
-/// How many strokes a fed source's wire runs before the arrowhead, in the
-/// order tried: the corpus's `21 ───▶` first, then shorter, then longer.
-const LEADS: [usize; 6] = [3, 2, 1, 4, 5, 6];
+fn unwired_refusal(at: Pos, what: &str, refusal: Refusal) -> Refusal {
+    let reason = format!("nothing placed: the {what} couldn't be wired in ({})", refusal.reason);
+    Refusal { at, reason, ..refusal }
+}
 
 pub(crate) fn feed(doc: &Doc, to: Pos, source: &NewSource) -> Result<Edited, Refusal> {
     let sheets = Sheets::read(doc, to)?;
@@ -122,8 +115,7 @@ pub(crate) fn feed(doc: &Doc, to: Pos, source: &NewSource) -> Result<Edited, Ref
         return Err(Refusal::new(to, RefusalKind::Target, why));
     }
     let canon = sheets.doc();
-    let mut unwired: Option<Refusal> = None;
-    for lead in LEADS {
+    search::first_fit(FEED_LEADS, FEED_LEADS.len(), |lead| {
         // The source's own end: the constant's last cell, one space before
         // the wire, or the node's tee, where the wire starts.
         let placed = match source {
@@ -136,22 +128,17 @@ pub(crate) fn feed(doc: &Doc, to: Pos, source: &NewSource) -> Result<Edited, Ref
                 .and_then(|end| node(canon, sink, end, word, *inputs, *outputs)),
         };
         // The sheet with the source unwired is only ever connected.
-        let Some((placed, from)) = placed else { continue };
+        let Some((placed, from)) = placed else { return Err(Attempt::Unplaced(None)) };
         match connect(&placed.doc, from, sink) {
             Ok(wired) => {
                 let map = compose(&placed.map, &wired.map);
-                return Ok(Edited { doc: wired.doc, map, tidied: sheets.tidied() });
+                Ok(Edited { doc: wired.doc, map, tidied: sheets.tidied() })
             }
-            Err(refusal) => {
-                unwired.get_or_insert(refusal);
-            }
+            Err(refusal) => Err(Attempt::Unwired(refusal)),
         }
-    }
-    Err(match unwired {
-        Some(r) => {
-            let reason = format!("nothing placed: the new source couldn't be wired in ({})", r.reason);
-            Refusal { at: to, reason, ..r }
-        }
+    })
+    .map_err(|no_fit| match no_fit.first_unwired {
+        Some(r) => unwired_refusal(to, "new source", r),
         None => {
             let why = "there's no room left of this arrowhead for a new source; move what's there";
             Refusal::new(to, RefusalKind::Blocked(Blockage::NoRoom), why)

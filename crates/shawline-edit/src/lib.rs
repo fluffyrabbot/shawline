@@ -39,6 +39,7 @@ mod repair;
 mod restyle;
 mod retext;
 mod room;
+mod search;
 mod sheet;
 mod wiring;
 

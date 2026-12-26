@@ -16,6 +16,7 @@ use shawline_shape::structure::Mapping;
 use crate::canon::Sheets;
 use crate::cut::{self, MAX_COUNT};
 use crate::mapped;
+use crate::search::{self, Attempt};
 use crate::{Axis, Edit, Edited, Insertion, Refusal, RefusalKind, Remedy, Roomed, apply};
 
 /// The most compound edits one search tries.
@@ -42,13 +43,11 @@ pub(crate) fn make_room(doc: &Doc, edit: &Edit) -> Result<Roomed, Refusal> {
     let canon = sheets.doc();
     let diagram = mapped::read(canon).1;
 
-    for candidate in candidates(canon, diagram, &edit, at).into_iter().take(ATTEMPTS) {
-        if let Some((edited, inserted)) = attempt(canon, diagram, &edit, &candidate) {
-            let edited = Edited { tidied: sheets.tidied(), ..edited };
-            return Ok(Roomed { edited, inserted });
-        }
-    }
-    Err(refused())
+    search::first_fit(candidates(canon, diagram, &edit, at), ATTEMPTS, |candidate| {
+        attempt(canon, diagram, &edit, &candidate).ok_or(Attempt::Unplaced(None))
+    })
+    .map(|(edited, inserted)| Roomed { edited: Edited { tidied: sheets.tidied(), ..edited }, inserted })
+    .map_err(|_| refused())
 }
 
 /// One compound edit: the insertions, each re-addressed through those
