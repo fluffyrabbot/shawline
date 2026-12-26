@@ -1,6 +1,6 @@
 # Shawline language specification
 
-Status: **v1, frozen at Gate P1.** Changes since go through the lead only (see [PLAN.md](PLAN.md)), and each is recorded with its phase in [HISTORY.md](HISTORY.md). The contracts that implement it are `shawline-shape/src/wire.rs`, `shawline-syntax/src/ast.rs`, `shawline-ir/src/ir.rs` and `shawline-vm/src/bytecode.rs`, and for links (§17, P12) `shawline-share/src/lib.rs`.
+Status: **v1, frozen at Gate P1.** Changes since go through the lead only (see [PLAN.md](PLAN.md)), and each is recorded with its phase in [HISTORY.md](HISTORY.md). The contracts that implement it are `shawline-shape/src/wire.rs`, `shawline-syntax/src/ast.rs`, `shawline-ir/src/ir.rs`, `shawline-ir/src/trace.rs`, `shawline-vm/src/bytecode.rs` and `shawline-vm/src/trace.rs`, and for links (§17, P12) `shawline-share/src/lib.rs`.
 
 Shawline is a dataflow language whose source is a drawing. Definitions are rounded boxes, calls are square boxes, values travel along wires, and every name is written in the Shavian alphabet.
 
@@ -249,6 +249,7 @@ A runtime error prints nothing on stdout. It prints `FILE:ROW:COL: CODE message`
   - **Heap** (`R008`, at the node that allocated): more than 8 388 608 pairs, list cells and text letters alive at once. Every text made while running counts one per letter; the texts written on the sheet don't count. This catches a tail loop that keeps growing a list or a text, which the call limit can't see. `𐑗` and `𐑡` check the limit before they build their result.
   - **Output** (`R009`, at `·𐑥𐑱𐑯`'s namer dot): a result whose printed form would exceed 1 000 000 characters. Pairs can share parts, so a few cells can describe an astronomically large value.
 - A call whose outputs are exactly the enclosing definition's outputs, all of them, in the same order, and read by nothing else (directly, or through switch arm outputs), is a **tail call**, and it must run in constant stack. A call whose results reach the outputs reordered, duplicated or only partly is an ordinary call. Calls inside `·𐑥𐑱𐑯` itself are never tail calls, so its results can be measured (`R009`) before the program ends.
+- **Step-through tracing** (`shawline-vm/src/trace.rs`, `shawline-ir/src/trace.rs`) observes execution in this exact order, keeping call depth flat across tail calls, recording each switch guard test and every untaken arm's reason (such as `guard 1, selector 0`), and enforcing bounded step and event caps so non-terminating sheets stop cleanly without hanging or exhausting memory. `R007`–`R009` still apply on every step.
 
 ## 11. Canonical form
 
@@ -445,6 +446,8 @@ Every surface (Studio, the CLI, the language server and the VS Code extension) u
 | Redrawing a whole sheet from its program, placement thrown away | **tidy** | relayout, auto-layout, arrange | relayout (§11) |
 | Replacing a node with the body of the definition it calls, the inverse of **Make definition** | **Inline**, as an action. An inline node (§6) is a word on a wire and keeps its name | expand, unfold, flatten | inline (§11) |
 | Studio's grid of example sheets to open and change | **gallery** | showcase, templates, samples | — |
+| A sheet with a locked `·𐑥𐑱𐑯` harness, fixed ports, and a test table (PLAN P13) | **challenge** | puzzle, level, exercise | — |
+| Stepping through a run in §10 evaluation order, showing wire tokens and untaken switch arms | **step-through** | debugger, animation, trace | — |
 
 | Part of a switch | Word | Not | What it is |
 |---|---|---|---|
@@ -465,4 +468,4 @@ A decoded text is at most 1 MiB (1,048,576 bytes). A reader stops inflating ther
 
 `v1` is the format's version. A reader that meets a version it doesn't know, a payload that isn't valid base64url or DEFLATE, a text over the limit, or bytes that aren't UTF-8, opens nothing and says which. A later version is added beside `v1` and never replaces it, so a link made today keeps opening.
 
-A fragment that names an example, such as `#03-double`, isn't a link in this sense. Studio opens that example.
+A fragment that names an example, such as `#03-double`, isn't a link in this sense. Studio opens that example. Built-in challenges use `#challenge-<id>` (PLAN P13). A challenge's starter or solution sheet travels unchanged as a `v1.` link; a portable challenge bundle carrying the locked harness, test table, and allowed primitives reserves `v2.` beside `v1.` so `v1.` stays immutable.
