@@ -655,7 +655,6 @@ version = "0.0.1"
 dependencies = [
  "resvg",
  "shawline-doc",
- "shawline-fmt",
  "shawline-grid",
  "shawline-ir",
  "shawline-render",

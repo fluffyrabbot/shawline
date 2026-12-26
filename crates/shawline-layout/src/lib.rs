@@ -37,6 +37,7 @@ pub mod score;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::fmt;
 
 use shawline_doc::Doc;
@@ -44,7 +45,7 @@ use shawline_grid::{Grid, Pos};
 use shawline_shape::{Diagram, TextKind};
 use shawline_syntax::ast::{Literal, NodeKind, Sheet};
 
-pub use inline::inline;
+pub use inline::{inline, inline_doc};
 
 /// The most nodes one scope (a definition body or a switch arm) may hold,
 /// counting constants and inline nodes. Larger scopes are refused as
@@ -134,6 +135,11 @@ fn invalid() -> Refusal {
 
 /// Lays out the valid sheet in `doc` from nothing (module docs).
 pub fn relayout(doc: &Doc) -> Result<String, Refusal> {
+    relayout_doc(doc).map(|d| d.text().to_owned())
+}
+
+/// Like [`relayout`], returning the verified canonical [`Doc`].
+pub fn relayout_doc(doc: &Doc) -> Result<Doc, Refusal> {
     if doc.has_errors() {
         return Err(invalid());
     }
@@ -157,12 +163,12 @@ pub fn draw(sheet: &Sheet, comments: &[Comment]) -> Result<String, Refusal> {
         _ => return Err(invalid()),
     };
     let defs = model::defs(sheet, &|_, lit| model::literal_text(lit));
-    lay(&defs, comments, &program)
+    lay(&defs, comments, &program).map(|d| d.text().to_owned())
 }
 
 /// Lays out `defs`, loosening the spacing until a drawing passes every
 /// check.
-fn lay(defs: &[model::Def], comments: &[Comment], program: &shawline_ir::ir::Program) -> Result<String, Refusal> {
+fn lay(defs: &[model::Def], comments: &[Comment], program: &shawline_ir::ir::Program) -> Result<Doc, Refusal> {
     if let Some(why) = too_large(defs, true) {
         return Err(Refusal { kind: RefusalKind::TooLarge, reason: format!("This sheet is too large to lay out: {why}") });
     }
@@ -216,19 +222,19 @@ pub(crate) fn settle(
     expected: &Expected<'_>,
     what: &str,
     mut draw: impl FnMut(place::Spacing) -> Result<String, shawline_route::Miss>,
-) -> Result<String, Refusal> {
+) -> Result<Doc, Refusal> {
     let failed = || Refusal {
         kind: RefusalKind::Failed,
         reason: format!("{what}, so nothing changed. This is a fault in Shawline, not in the sheet: please report the sheet."),
     };
     let mut spacing = place::Spacing::TIGHT;
     for _ in 0..3 {
-        let text = finish(draw(spacing).map_err(|_| failed())?);
-        match check(&text, expected) {
-            Ok(()) => return Ok(text),
+        let doc = finish(draw(spacing).map_err(|_| failed())?);
+        match check(&doc, expected) {
+            Ok(()) => return Ok(doc),
             Err(why) => {
                 if std::env::var_os("SHAWLINE_LAYOUT_DEBUG").is_some() {
-                    eprintln!("-- failed ({why}):\n{text}");
+                    eprintln!("-- failed ({why}):\n{}", doc.text());
                 }
             }
         }
@@ -237,23 +243,24 @@ pub(crate) fn settle(
     Err(failed())
 }
 
-/// The drawing as the formatter leaves it. The router keeps clear of
-/// borders where it can, so a long wire on the row by a border may take a
-/// detour the formatter straightens.
-pub(crate) fn finish(text: String) -> String {
-    match Doc::new(text.as_str()).formatted() {
-        Some(f) if f != text => f.to_owned(),
-        _ => text,
+/// The drawing as the formatter leaves it, wrapped in a [`Doc`] without
+/// seeding `formatted`. The router keeps clear of borders where it can, so a
+/// long wire on the row by a border may take a detour the formatter
+/// straightens.
+pub(crate) fn finish(text: String) -> Doc {
+    let doc = Doc::new(text);
+    match doc.formatted() {
+        Some(f) if f != doc.text() => Doc::new(f),
+        _ => doc,
     }
 }
 
 /// Every check a drawing must pass before it is returned.
-pub(crate) fn check(text: &str, expected: &Expected<'_>) -> Result<(), String> {
-    let doc = Doc::new(text);
+pub(crate) fn check(doc: &Doc, expected: &Expected<'_>) -> Result<(), String> {
     if let Some(d) = doc.diagnostics().iter().find(|d| d.severity() == shawline_grid::Severity::Error) {
         return Err(format!("{} {} at {}", d.code, d.message, d.at));
     }
-    if doc.formatted() != Some(text) {
+    if doc.formatted() != Some(doc.text()) {
         return Err("not canonical".to_owned());
     }
     let drawn = doc.program().ok_or("no program")?;
@@ -262,7 +269,12 @@ pub(crate) fn check(text: &str, expected: &Expected<'_>) -> Result<(), String> {
     if words(&model::defs(sheet, &raw(grid, diagram))) != expected.words {
         return Err("a word, port name or node's form changed".to_owned());
     }
-    let mut kept: Vec<String> = comments(grid, diagram, sheet).into_iter().map(|c| c.text).collect();
+    let mut kept: Vec<String> = diagram
+        .texts
+        .iter()
+        .filter(|t| t.kind == TextKind::Comment)
+        .map(|t| text_cells(grid, t.pos, t.width).trim_end().to_owned())
+        .collect();
     let mut wanted = expected.comments.clone();
     kept.sort();
     wanted.sort();
@@ -276,7 +288,7 @@ pub(crate) fn check(text: &str, expected: &Expected<'_>) -> Result<(), String> {
 /// line: its name and port names, and each scope's nodes in evaluation
 /// order by form and word (constants by their text, in any order, since a
 /// layout may move them in the order).
-fn words(defs: &[model::Def]) -> Vec<String> {
+fn words<'a>(defs: impl IntoIterator<Item = &'a model::Def>) -> Vec<String> {
     fn scope(s: &model::Scope, depth: usize, out: &mut Vec<String>) {
         let pad = " ".repeat(depth);
         let mut consts: Vec<&str> = Vec::new();
@@ -305,14 +317,18 @@ fn words(defs: &[model::Def]) -> Vec<String> {
     out
 }
 
+fn text_cells(grid: &Grid, at: Pos, width: usize) -> String {
+    (0..width).map(|k| grid.get(Pos::new(at.row, at.col + k))).collect()
+}
+
 /// How a literal or guard is written in `grid`: its cells, as drawn.
 pub(crate) fn raw<'a>(grid: &'a Grid, diagram: &'a Diagram) -> impl Fn(Pos, &Literal) -> String + 'a {
     move |at: Pos, lit: &Literal| -> String {
         diagram
-            .texts
-            .iter()
-            .find(|t| t.pos == at)
-            .map(|t| (0..t.width).map(|k| grid.get(Pos::new(at.row, at.col + k))).collect())
+            .text_at(at)
+            .map(|i| &diagram.texts[i])
+            .filter(|t| t.pos == at)
+            .map(|t| text_cells(grid, at, t.width))
             .unwrap_or_else(|| model::literal_text(lit))
     }
 }
@@ -334,19 +350,21 @@ pub(crate) fn comments(grid: &Grid, diagram: &Diagram, sheet: &Sheet) -> Vec<Com
 
 /// The sheet's comments, each with the cell of its `※`.
 pub(crate) fn located(grid: &Grid, diagram: &Diagram, sheet: &Sheet) -> Vec<(Pos, Comment)> {
+    // Comments are in row-major order, so walking backwards resolves each
+    // vertically stacked comment block's last row in O(1) per comment.
+    let mut last_rows: HashMap<Pos, usize> = HashMap::new();
+    for t in diagram.texts.iter().rev().filter(|t| t.kind == TextKind::Comment) {
+        let last_row = last_rows.get(&Pos::new(t.pos.row + 1, t.pos.col)).copied().unwrap_or(t.pos.row);
+        last_rows.insert(t.pos, last_row);
+    }
     let mut out = Vec::new();
     for t in diagram.texts.iter().filter(|t| t.kind == TextKind::Comment) {
-        let text: String = (0..t.width).map(|k| grid.get(Pos::new(t.pos.row, t.pos.col + k))).collect();
-        let text = text.trim_end().to_owned();
+        let text = text_cells(grid, t.pos, t.width).trim_end().to_owned();
         let place = match sheet.definitions.iter().position(|d| d.rect.contains(t.pos)) {
             Some(def) => {
                 // Comments on the rows right below, in the same column, are
                 // one block with this one, which the last describes.
-                let comment_at = |p: Pos| diagram.texts.iter().any(|u| u.kind == TextKind::Comment && u.pos == p);
-                let mut last = t.pos;
-                while comment_at(Pos::new(last.row + 1, last.col)) {
-                    last.row += 1;
-                }
+                let last = Pos::new(last_rows[&t.pos], t.pos.col);
                 // A block two rows or more above every node is at the top
                 // of the body, where a comment with no node is drawn.
                 let body = &sheet.definitions[def].body;

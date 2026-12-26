@@ -53,6 +53,15 @@ fn find(sheet: &Sheet, at: Pos) -> Option<Path> {
     None
 }
 
+fn scope_ref<'a>(def: &'a Def, arms: &[(usize, usize)]) -> &'a Scope {
+    let mut scope = &def.body;
+    for &(item, arm) in arms {
+        let Kind::Switch(list) = &scope.items[item].kind else { unreachable!("the path names a switch") };
+        scope = &list[arm].scope;
+    }
+    scope
+}
+
 fn scope_at<'a>(def: &'a mut Def, arms: &[(usize, usize)]) -> &'a mut Scope {
     let mut scope = &mut def.body;
     for &(item, arm) in arms {
@@ -163,8 +172,7 @@ fn splice(caller: &Scope, call: usize, callee: &Scope) -> (Scope, Vec<Option<usi
     let order: Vec<usize> = order.into_iter().filter_map(map).collect();
     let callers = (0..caller.items.len()).map(|i| if i == call { None } else { map(old(i)) }).collect();
     let callees = (0..callee.items.len()).map(|b| map(new(b))).collect();
-    let before = model::constraints(&items, &nets, &order);
-    (Scope { params: caller.params, results: caller.results, items, nets, order, before }, callers, callees)
+    (Scope { params: caller.params, results: caller.results, items, nets, order }, callers, callees)
 }
 
 /// Replaces the call at `at` (any cell of its box, or its word, in the
@@ -174,6 +182,11 @@ fn splice(caller: &Scope, call: usize, callee: &Scope) -> (Scope, Vec<Option<usi
 /// a removed definition beside the node they describe, and those beside
 /// either box on lines of their own.
 pub fn inline(doc: &Doc, at: Pos) -> Result<String, Refusal> {
+    inline_doc(doc, at).map(|d| d.text().to_owned())
+}
+
+/// Like [`inline`], returning the verified canonical [`Doc`].
+pub fn inline_doc(doc: &Doc, at: Pos) -> Result<Doc, Refusal> {
     let invalid = || Refusal {
         kind: RefusalKind::Invalid,
         reason: "This sheet has errors, so nothing can be inlined. Fix the errors first.".to_owned(),
@@ -185,12 +198,8 @@ pub fn inline(doc: &Doc, at: Pos) -> Result<String, Refusal> {
     let (grid, diagram, sheet) = doc.analysis().map_err(|_| invalid())?;
     let path = find(sheet, at).ok_or_else(|| target("Inline works on a node that calls a definition on this sheet. Select one of those nodes."))?;
     let raw = crate::raw(grid, diagram);
-    let defs = model::defs(sheet, &raw);
-    let caller_scope = {
-        let mut d = defs[path.def].clone();
-        scope_at(&mut d, &path.arms).clone()
-    };
-    let name = match &caller_scope.items[path.item].kind {
+    let mut defs = model::defs(sheet, &raw);
+    let name = match &scope_ref(&defs[path.def], &path.arms).items[path.item].kind {
         Kind::Call(w) | Kind::Inline(w) => w.clone(),
         _ => unreachable!("find returns calls"),
     };
@@ -202,17 +211,14 @@ pub fn inline(doc: &Doc, at: Pos) -> Result<String, Refusal> {
                 "{name} is a primitive, so there is no drawing to put in its place. Inline works on a node that calls a definition on this sheet."
             ))
         })?;
-    let (spliced, callers, callees) = splice(&caller_scope, path.item, &defs[callee].body);
-    let mut caller = defs[path.def].clone();
-    *scope_at(&mut caller, &path.arms) = spliced;
-    let mut new_defs = defs.clone();
-    new_defs[path.def] = caller.clone();
-    let still_called = new_defs.iter().any(|d| calls(&d.body, &name));
+    let (spliced, callers, callees) = splice(scope_ref(&defs[path.def], &path.arms), path.item, &defs[callee].body);
+    let first = defs[callee].body.order.iter().find_map(|&b| callees[b]);
+    *scope_at(&mut defs[path.def], &path.arms) = spliced;
+    let still_called = defs.iter().any(|d| calls(&d.body, &name));
     let remove = !still_called && name != "𐑥𐑱𐑯" && callee != path.def;
-    let kept_defs: Vec<Def> =
-        new_defs.iter().enumerate().filter(|&(i, _)| !(remove && i == callee)).map(|(_, d)| d.clone()).collect();
+    let caller = &defs[path.def];
     // Only the caller is drawn afresh, so only it is held to the limits.
-    if let Some(why) = crate::too_large(std::slice::from_ref(&caller), false) {
+    if let Some(why) = crate::too_large(std::slice::from_ref(caller), false) {
         return Err(Refusal {
             kind: RefusalKind::TooLarge,
             reason: format!("Inlining this call would make the result too large to lay out: {why}"),
@@ -239,7 +245,7 @@ pub fn inline(doc: &Doc, at: Pos) -> Result<String, Refusal> {
         if remove && i == callee {
             continue;
         }
-        expected.definitions.push(if i == path.def { fake_def(&caller, 1_000_000) } else { d.clone() });
+        expected.definitions.push(if i == path.def { fake_def(caller, 1_000_000) } else { d.clone() });
     }
     let (program, diags) = shawline_ir::lower(&expected);
     let program = match program {
@@ -257,7 +263,6 @@ pub fn inline(doc: &Doc, at: Pos) -> Result<String, Refusal> {
     // first node of the body put in its place.
     let comments = crate::located(grid, diagram, sheet);
     let top = path.arms.is_empty();
-    let first = defs[callee].body.order.iter().find_map(|&b| callees[b]);
     let mut notes: Vec<(Option<usize>, &str)> = Vec::new();
     let mut beside: Vec<Vec<&str>> = vec![Vec::new(); sheet.definitions.len()];
     for (at, c) in &comments {
@@ -278,11 +283,11 @@ pub fn inline(doc: &Doc, at: Pos) -> Result<String, Refusal> {
     let lines: Vec<&str> = doc.text().lines().collect();
     let expect = crate::Expected {
         program: &program,
-        words: crate::words(&kept_defs),
+        words: crate::words(defs.iter().enumerate().filter(|&(i, _)| !(remove && i == callee)).map(|(_, d)| d)),
         comments: comments.iter().map(|(_, c)| c.text.clone()).collect(),
     };
     crate::settle(&expect, "Inline couldn't draw the result", |spacing| {
-        let drawn = crate::draw::loosened(&caller, &notes, spacing)?;
+        let drawn = crate::draw::loosened(caller, &notes, spacing)?;
         // Comments beside a replaced box go on lines of their own; the
         // formatter then drops the doubled blank lines a removal leaves.
         let own = |d: usize| beside[d].iter().map(|t| (*t).to_owned());

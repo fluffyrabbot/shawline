@@ -9,14 +9,20 @@ use shawline_shape::{BoxShape, BoxStyle, Diagram, EndKind, PortKind, TextKind, W
 use crate::THRESHOLDS;
 
 pub(crate) fn lint(grid: &Grid, diagram: &Diagram) -> Vec<Diagnostic> {
+    lint_summary(grid, diagram).0
+}
+
+/// Reports the aesthetic lints `L001`–`L006` (SPEC §12), sorted by position,
+/// together with the most bends on any wire path from a source to a sink.
+pub fn lint_summary(grid: &Grid, diagram: &Diagram) -> (Vec<Diagnostic>, usize) {
     let mut found = Vec::new();
     mixed_style(diagram, &mut found);
     short_wires(diagram, &mut found);
-    bends(diagram, &mut found);
+    let worst_bends = bends(diagram, &mut found);
     definitions(grid, diagram, &mut found);
     padding(diagram, &mut found);
     found.sort_by(|a, b| (a.at, a.code).cmp(&(b.at, b.code)));
-    found
+    (found, worst_bends)
 }
 
 /// L001: a box with some rounded and some square corners.
@@ -53,14 +59,20 @@ fn short_wires(diagram: &Diagram, found: &mut Vec<Diagnostic>) {
     }
 }
 
-/// L003: a wire that bends too often between a source and a sink.
-fn bends(diagram: &Diagram, found: &mut Vec<Diagnostic>) {
+/// L003: a wire that bends too often between a source and a sink. Returns the
+/// most bends on any path from a source to a sink.
+fn bends(diagram: &Diagram, found: &mut Vec<Diagnostic>) -> usize {
+    let mut worst = 0;
     for (w, most) in diagram.wires.iter().zip(wire_bends(diagram)) {
-        if let Some(n) = most.filter(|&n| n > THRESHOLDS.max_bends) {
-            let message = format!("wire bends {n} times between its source and a sink");
-            found.push(Diagnostic::new(w.cells[0], "L003", message));
+        if let Some(n) = most {
+            worst = worst.max(n);
+            if n > THRESHOLDS.max_bends {
+                let message = format!("wire bends {n} times between its source and a sink");
+                found.push(Diagnostic::new(w.cells[0], "L003", message));
+            }
         }
     }
+    worst
 }
 
 /// For each wire, the most bends between one of its sources and one of

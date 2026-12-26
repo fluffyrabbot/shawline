@@ -26,7 +26,7 @@ use shawline_shape::Diagram;
 use shawline_shape::structure::Structure;
 
 use canvas::{Canvas, Edit, reparse};
-pub use lint::wire_bends;
+pub use lint::{lint_summary, wire_bends};
 
 /// The limits behind the lints of SPEC §12, in one place so they can be
 /// tuned against the corpus.

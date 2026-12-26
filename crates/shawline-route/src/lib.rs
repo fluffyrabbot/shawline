@@ -7,6 +7,7 @@
 //! sheet; its move gesture runs it with goals on the wire it is reconnecting.
 
 use std::cmp::Reverse;
+use std::collections::hash_map::Entry;
 use std::collections::{BinaryHeap, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -154,7 +155,7 @@ pub fn search(
     start: Start,
     budget: &mut usize,
 ) -> Result<Found, Miss> {
-    explore(terrain, start, budget, &|_| 0, Order::Cost, u32::MAX)
+    explore(terrain, start, budget, &|_| 0, Order::Cost, u32::MAX, true)
 }
 
 /// The route [`search`] finds to a goal of `terrain` reached by stepping
@@ -198,7 +199,7 @@ fn two_pass(terrain: &impl Terrain, start: Start, budget: &mut usize, h: &dyn Fn
     // goal, and at most `MARGIN` others.
     let allowed = budget.saturating_add(MARGIN);
     let mut left = allowed;
-    let best = match explore(terrain, start, &mut left, h, Order::Estimate, u32::MAX) {
+    let best = match explore(terrain, start, &mut left, h, Order::Estimate, u32::MAX, false) {
         Ok(best) => best,
         Err(miss) => {
             // With no route, both take every state reachable, once each.
@@ -212,7 +213,7 @@ fn two_pass(terrain: &impl Terrain, start: Start, budget: &mut usize, h: &dyn Fn
             });
         }
     };
-    explore(terrain, start, budget, h, Order::Cost, best.cost)
+    explore(terrain, start, budget, h, Order::Cost, best.cost, true)
 }
 
 /// A lower bound on the cost from `p` to a route ending by a step into
@@ -242,14 +243,15 @@ fn explore(
     h: &dyn Fn(Pos) -> u32,
     order: Order,
     bound: u32,
+    need_path: bool,
 ) -> Result<Found, Miss> {
     // A\* breaks ties toward the goal, so it doesn't spread across ground
     // where many routes cost the same. Both parts in one word, the first
     // above the second.
-    let rank = |cost: u32, p: Pos| -> u64 {
+    let rank = |cost: u32, hq: u32| -> u64 {
         let (first, second) = match order {
             Order::Cost => (cost, 0),
-            Order::Estimate => (cost.saturating_add(h(p)), h(p)),
+            Order::Estimate => (cost.saturating_add(hq), hq),
         };
         (u64::from(first) << 32) | u64::from(second)
     };
@@ -266,18 +268,24 @@ fn explore(
     // (rank, node): nodes are numbered in the order they are queued, so
     // ties go to the one queued first.
     let mut heap = BinaryHeap::new();
-    heap.push(Reverse((rank(0, start.pos), 0usize)));
+    let start_h = if order == Order::Estimate { h(start.pos) } else { 0 };
+    heap.push(Reverse((rank(0, start_h), 0usize)));
 
     while let Some(Reverse((_, id))) = heap.pop() {
         let cost = nodes[id].cost;
         if nodes[id].goal {
-            let mut path = Vec::new();
-            let mut at = Some(id);
-            while let Some(i) = at {
-                path.push(nodes[i].pos);
-                at = nodes[i].parent;
-            }
-            path.reverse();
+            let path = if need_path {
+                let mut path = Vec::new();
+                let mut at = Some(id);
+                while let Some(i) = at {
+                    path.push(nodes[i].pos);
+                    at = nodes[i].parent;
+                }
+                path.reverse();
+                path
+            } else {
+                Vec::new()
+            };
             return Ok(Found { path, cost });
         }
         let (pos, heading, straight) = (nodes[id].pos, nodes[id].heading, nodes[id].straight);
@@ -304,7 +312,8 @@ fn explore(
                 if total > bound {
                     continue;
                 }
-                heap.push(Reverse((rank(total, q), nodes.len())));
+                let hq = if order == Order::Estimate { h(q) } else { 0 };
+                heap.push(Reverse((rank(total, hq), nodes.len())));
                 nodes.push(Node { pos: q, heading: Some(d), straight: false, parent: Some(id), cost: total, goal: true });
                 continue;
             }
@@ -314,17 +323,24 @@ fn explore(
                 _ => continue,
             };
             let next = cost + bend + step;
+            let hq = h(q);
             // Left out before it can mark the state as reached, so the
             // states kept are queued exactly as without a bound.
-            if next.saturating_add(h(q)) > bound {
+            if next.saturating_add(hq) > bound {
                 continue;
             }
-            let key = key(q, Some(d), through);
-            if best.get(&key).is_some_and(|&b| b <= next) {
-                continue;
+            match best.entry(key(q, Some(d), through)) {
+                Entry::Occupied(mut e) => {
+                    if *e.get() <= next {
+                        continue;
+                    }
+                    e.insert(next);
+                }
+                Entry::Vacant(e) => {
+                    e.insert(next);
+                }
             }
-            best.insert(key, next);
-            heap.push(Reverse((rank(next, q), nodes.len())));
+            heap.push(Reverse((rank(next, hq), nodes.len())));
             nodes.push(Node { pos: q, heading: Some(d), straight: through, parent: Some(id), cost: next, goal: false });
         }
     }
@@ -537,7 +553,7 @@ mod tests {
         let route = search(&field, start, &mut plain).unwrap();
         assert_eq!(search_toward(&field, start, goal, &mut toward).unwrap(), route);
         // Both passes count, though only the second is charged.
-        explore(&field, start, &mut first, &|p| estimate(p, goal), Order::Estimate, u32::MAX).unwrap();
+        explore(&field, start, &mut first, &|p| estimate(p, goal), Order::Estimate, u32::MAX, false).unwrap();
         let (plain, both) = (BUDGET - plain, 2 * BUDGET - toward - first);
         assert!(both < plain / 2, "{both} against {plain}");
     }

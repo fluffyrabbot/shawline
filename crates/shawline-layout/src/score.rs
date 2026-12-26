@@ -34,6 +34,7 @@ pub struct Score {
 pub fn score(doc: &Doc) -> Option<Score> {
     let grid = doc.grid().ok()?;
     let diagram = doc.diagram()?;
+    let (lints, worst_bends) = doc.lint_summary()?;
     let (rows, cols) = extent(grid);
     let cells: BTreeSet<Pos> = diagram.wires.iter().flat_map(|w| w.cells.iter().copied()).collect();
     let crossings: BTreeSet<Pos> =
@@ -46,8 +47,8 @@ pub fn score(doc: &Doc) -> Option<Score> {
         wire_cells: cells.len(),
         bends: cells.iter().filter(corner).count(),
         crossings: crossings.len(),
-        worst_bends: shawline_fmt::wire_bends(diagram).into_iter().flatten().max().unwrap_or(0),
-        lints: shawline_fmt::lint(grid, diagram).len(),
+        worst_bends,
+        lints: lints.len(),
     })
 }
 

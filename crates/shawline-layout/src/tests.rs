@@ -437,3 +437,24 @@ fn the_two_pass_search_takes_the_plain_routes_on_generated_sheets() {
     assert!(drawn >= 60, "only {drawn} of 66 sheets drawn");
     assert!(compared >= 100, "only {compared} searches compared");
 }
+
+#[test]
+fn wide_65535_input_sheet_relays_out() {
+    // Same generator as crates/shawline-corpus/tests/limits.rs.
+    let word = |i: usize| -> String {
+        [i / (48 * 48), i / 48 % 48, i % 48]
+            .iter()
+            .map(|&k| char::from_u32(0x10450 + k as u32).unwrap())
+            .collect()
+    };
+    let mut src = String::from("╭─ ·𐑚𐑦𐑜 ──╮\n");
+    for i in 0..65_535 {
+        src += &format!("▶ {}     │\n", word(i));
+    }
+    src += "╰─────────╯\n\n╭─ ·𐑥𐑱𐑯 ──────╮\n│             │\n│ 1 ──────────▶ 𐑬\n│             │\n╰─────────────╯\n";
+    let doc = Doc::new(src);
+    assert!(!doc.has_errors());
+    let laid = relayout(&doc).expect("wide sheet lays out without stalling");
+    assert_eq!(Doc::new(laid.as_str()).formatted(), Some(laid.as_str()));
+    assert_eq!(outputs(&laid), outputs(doc.text()));
+}

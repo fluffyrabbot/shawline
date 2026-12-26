@@ -575,6 +575,9 @@ impl Builder {
     }
 
     fn route(&mut self, j: &Job) -> Result<(), Miss> {
+        if j.sinks.len() < 2 {
+            return self.route_in(j, &j.sinks);
+        }
         // A branch level with the source goes first, straight. Otherwise
         // the one that reaches farthest from the source's row goes first,
         // as a spine for the others to join. If the others can't join it,
@@ -584,31 +587,37 @@ impl Builder {
         far.sort_by_key(|&(p, d)| {
             (!level(p, d), std::cmp::Reverse(p.row.abs_diff(j.source.row)), p.col.abs_diff(j.source.col), p.row, p.col)
         });
-        let mut near = j.sinks.clone();
-        near.sort_by_key(|&(p, d)| (!level(p, d), p.row.abs_diff(j.source.row), p.col.abs_diff(j.source.col), p.row, p.col));
-        let mut back = far.clone();
-        back.reverse();
         let saved = self.canvas.occ.clone();
-        let mut fault = Miss::NoPath;
-        for (i, sinks) in [far, near, back].iter().enumerate() {
-            if i > 0 && sinks.len() < 2 {
-                break;
+        match self.route_in(j, &far) {
+            Ok(()) => Ok(()),
+            // Another order would search as far again; the rip-up in
+            // `wire` tries once more.
+            Err(Miss::GaveUp) => {
+                self.canvas.occ = saved;
+                Err(Miss::GaveUp)
             }
-            match self.route_in(j, sinks) {
-                Ok(()) => return Ok(()),
-                // Another order would search as far again; the rip-up in
-                // `wire` tries once more.
-                Err(Miss::GaveUp) => {
-                    self.canvas.occ = saved;
-                    return Err(Miss::GaveUp);
+            Err(mut fault) => {
+                self.canvas.occ = saved.clone();
+                let mut near = j.sinks.clone();
+                near.sort_by_key(|&(p, d)| (!level(p, d), p.row.abs_diff(j.source.row), p.col.abs_diff(j.source.col), p.row, p.col));
+                let mut back = far;
+                back.reverse();
+                for sinks in [near, back] {
+                    match self.route_in(j, &sinks) {
+                        Ok(()) => return Ok(()),
+                        Err(Miss::GaveUp) => {
+                            self.canvas.occ = saved;
+                            return Err(Miss::GaveUp);
+                        }
+                        Err(f) => {
+                            self.canvas.occ = saved.clone();
+                            fault = f;
+                        }
+                    }
                 }
-                Err(f) => {
-                    self.canvas.occ = saved.clone();
-                    fault = f;
-                }
+                Err(fault)
             }
         }
-        Err(fault)
     }
 
     /// Routes `j`'s branches to its sinks in the order given.
@@ -625,7 +634,9 @@ impl Builder {
             let ground =
                 Ground { canvas: &self.canvas, net: j.net, scope: j.scope, trunk: to_source.then_some(j.source) };
             let start_at = Start { pos: start, heading: Some(heading), straight: true };
-            let found = if to_source {
+            let found = if to_source && heading == Dir::W && start.step(Dir::W) == Some(j.source) {
+                Ok(Found { path: vec![start, j.source], cost: CELL })
+            } else if to_source {
                 toward_source(&ground, start_at, j.source)
             } else {
                 search(&ground, start_at, &mut self.canvas.budget())

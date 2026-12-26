@@ -22,7 +22,14 @@ use crate::ir::{Block, Function, Op, Program, Value};
 /// survives to its own `Return`. Every `Return` sits at its definition's namer
 /// dot, which is where `R009` points (SPEC §14).
 pub fn compile(program: &Program) -> bc::Module {
-    compile_mapped(program).0
+    compile_with(program, TraceMode::None).module
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TraceMode {
+    None,
+    Sites,
+    Full,
 }
 
 /// A block of the IR, named by the switch instructions and arms leading to
@@ -59,22 +66,34 @@ pub(crate) struct CompiledTrace {
 /// carry out none. An IR instruction after a tail-position switch is emitted
 /// once per arm, so several bytecode instructions may share a site.
 pub(crate) fn compile_mapped(program: &Program) -> (bc::Module, Vec<Vec<Option<Site>>>) {
-    let compiled = compile_traced(program);
+    let compiled = compile_with(program, TraceMode::Sites);
     (compiled.module, compiled.sites)
 }
 
 /// [`compile_mapped`], also reporting which switch arm each `JumpIfNe` tests.
 pub(crate) fn compile_traced(program: &Program) -> CompiledTrace {
+    compile_with(program, TraceMode::Full)
+}
+
+fn compile_with(program: &Program, trace: TraceMode) -> CompiledTrace {
     let mut guards = HashMap::new();
     let mut functions = Vec::with_capacity(program.functions.len());
-    let mut sites = Vec::with_capacity(program.functions.len());
+    let mut sites = if trace == TraceMode::None {
+        Vec::new()
+    } else {
+        Vec::with_capacity(program.functions.len())
+    };
     for (i, f) in program.functions.iter().enumerate() {
-        let (func, func_sites, func_guards) = function(program, f, i as u32 != program.main);
-        for (instr, site) in func_guards {
-            guards.insert((i as u32, instr as u32), site);
+        let (func, func_sites, func_guards) = function(program, f, i as u32 != program.main, trace);
+        if trace == TraceMode::Full {
+            for (instr, site) in func_guards {
+                guards.insert((i as u32, instr as u32), site);
+            }
         }
         functions.push(func);
-        sites.push(func_sites);
+        if trace != TraceMode::None {
+            sites.push(func_sites);
+        }
     }
     let module = bc::Module {
         functions,
@@ -91,10 +110,12 @@ fn function(
     program: &Program,
     f: &Function,
     tail_calls: bool,
+    trace: TraceMode,
 ) -> (bc::Function, Vec<Option<Site>>, Vec<(usize, GuardSite)>) {
     let mut e = Emitter {
         program,
         tail_calls,
+        trace,
         ret_at: f.at,
         consts: Vec::new(),
         const_ids: HashMap::new(),
@@ -225,6 +246,7 @@ struct Emitter<'p> {
     program: &'p Program,
     /// Whether calls in tail position become `TailCall`s.
     tail_calls: bool,
+    trace: TraceMode,
     /// Where every `Return` points: the definition's namer dot.
     ret_at: Pos,
     consts: Vec<bc::Value>,
@@ -244,8 +266,16 @@ impl Emitter<'_> {
     fn emit(&mut self, instr: Instr, at: Pos) -> usize {
         self.code.push(instr);
         self.spans.push(at);
-        self.sites.push(None);
+        if self.trace != TraceMode::None {
+            self.sites.push(None);
+        }
         self.code.len() - 1
+    }
+
+    fn record_site(&mut self, j: usize, scope: &Scope, i: usize, tail: bool) {
+        if self.trace != TraceMode::None {
+            self.sites[j] = Some(scope.site(i, tail));
+        }
     }
 
     fn constant(&mut self, lit: &Literal) -> ConstId {
@@ -363,7 +393,7 @@ impl Emitter<'_> {
                     let idx = self.constant(lit);
                     let dst = self.alloc();
                     let j = self.emit(Instr::Const { dst, idx }, inst.at);
-                    self.sites[j] = Some(scope.site(i, false));
+                    self.record_site(j, scope, i, false);
                     vec![dst]
                 }
                 Op::Prim { prim, args } => {
@@ -387,7 +417,7 @@ impl Emitter<'_> {
                         },
                         inst.at,
                     );
-                    self.sites[j] = Some(scope.site(i, false));
+                    self.record_site(j, scope, i, false);
                     dst[..n].to_vec()
                 }
                 Op::Call { func, args } => {
@@ -412,7 +442,7 @@ impl Emitter<'_> {
                             },
                             inst.at,
                         );
-                        self.sites[j] = Some(scope.site(i, true));
+                        self.record_site(j, scope, i, true);
                         return;
                     }
                     let reuse = in_run.filter(|&r0| {
@@ -433,7 +463,7 @@ impl Emitter<'_> {
                         },
                         inst.at,
                     );
-                    self.sites[j] = Some(scope.site(i, false));
+                    self.record_site(j, scope, i, false);
                     (0..nres).map(|j| base + reg(j)).collect()
                 }
                 Op::Switch {
@@ -529,7 +559,7 @@ impl Emitter<'_> {
         scope: &dyn Fn(usize) -> Scope,
     ) {
         let mut to_end = Vec::new();
-        let switch_site = parent.site(inst, false);
+        let switch_site = (self.trace == TraceMode::Full).then(|| parent.site(inst, false));
         for (a, (arm, params)) in arms.iter().zip(params).enumerate() {
             let skip = arm.guard.as_ref().map(|g| {
                 let idx = self.constant(g);
@@ -541,14 +571,16 @@ impl Emitter<'_> {
                     },
                     at,
                 );
-                self.guards.push((
-                    j,
-                    GuardSite {
-                        path: switch_site.path.clone(),
-                        inst: switch_site.inst,
-                        arm: a,
-                    },
-                ));
+                if let Some(switch_site) = &switch_site {
+                    self.guards.push((
+                        j,
+                        GuardSite {
+                            path: switch_site.path.clone(),
+                            inst: switch_site.inst,
+                            arm: a,
+                        },
+                    ));
+                }
                 j
             });
             // Arms are exclusive, so each starts from the same registers.

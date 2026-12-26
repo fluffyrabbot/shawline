@@ -37,6 +37,7 @@ pub struct Doc {
     diagram: OnceCell<Diagram>,
     /// The syntax tree and syntax diagnostics.
     syntax: OnceCell<(Sheet, Vec<Diagnostic>)>,
+    lints: OnceCell<(Vec<Diagnostic>, usize)>,
     checked: OnceCell<Checked>,
     module: OnceCell<Option<Module>>,
     formatted: OnceCell<Option<String>>,
@@ -67,6 +68,7 @@ impl Doc {
             grid: OnceCell::new(),
             diagram: OnceCell::new(),
             syntax: OnceCell::new(),
+            lints: OnceCell::new(),
             checked: OnceCell::new(),
             module: OnceCell::new(),
             formatted: OnceCell::new(),
@@ -209,6 +211,15 @@ impl Doc {
         }
     }
 
+    /// Aesthetic lints (`L001`–`L006`) and the most bends on any wire path,
+    /// computed once per revision without forcing syntax parsing or lowering.
+    /// `None` when the text has grid errors.
+    pub fn lint_summary(&self) -> Option<(&[Diagnostic], usize)> {
+        let (grid, diagram) = self.drawing().ok()?;
+        let (diags, worst_bends) = self.lints.get_or_init(|| shawline_fmt::lint_summary(grid, diagram));
+        Some((diags.as_slice(), *worst_bends))
+    }
+
     /// The checker only sees sheets free of shape and syntax errors (SPEC
     /// §14), so a broken drawing doesn't also produce phantom name or arity
     /// errors.
@@ -231,7 +242,8 @@ impl Doc {
                     diagnostics.push(Diagnostic::new(Pos::new(0, 0), "I001", message));
                 }
             }
-            diagnostics.extend(shawline_fmt::lint(grid, diagram));
+            let (lints, _) = self.lints.get_or_init(|| shawline_fmt::lint_summary(grid, diagram));
+            diagnostics.extend(lints.iter().cloned());
             diagnostics.sort_by(|a, b| (a.at, a.code).cmp(&(b.at, b.code)));
             if diagnostics.iter().any(|d| !d.is_warning()) {
                 program = None;

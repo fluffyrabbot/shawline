@@ -30,9 +30,6 @@ pub(crate) struct Scope {
     /// Every item, in the order the input evaluates them (constants
     /// included, at their place in that order).
     pub order: Vec<usize>,
-    /// `(a, b)`: in the drawing, `a`'s word must come before `b`'s in
-    /// row-major order. `b` is never a constant.
-    pub before: Vec<(usize, usize)>,
 }
 
 #[derive(Clone, Debug)]
@@ -158,8 +155,7 @@ fn scope(g: &Graph, params: usize, results: usize, raw: Raw<'_>) -> Scope {
         .collect();
     let words: Vec<Pos> = g.nodes.iter().map(word).collect();
     let order = kahn(items.len(), &nets, |a| (words[a], a));
-    let before = constraints(&items, &nets, &order);
-    Scope { params, results, items, nets, order, before }
+    Scope { params, results, items, nets, order }
 }
 
 /// `d` renumbered so that nothing of where it was drawn is left (its arms
@@ -248,8 +244,7 @@ fn canonical(scope: &Scope) -> (Scope, Vec<usize>) {
         })
         .collect();
     let order: Vec<usize> = (0..n).collect();
-    let before = constraints(&items, &nets, &order);
-    (Scope { params: scope.params, results: scope.results, items, nets, order, before }, perm)
+    (Scope { params: scope.params, results: scope.results, items, nets, order }, perm)
 }
 
 /// Item-to-item successor lists.

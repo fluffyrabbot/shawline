@@ -11,7 +11,8 @@
 //! Coordinates are relative to the scope: column 0 is its left border
 //! (a definition's or a switch's) and row 0 its first content row.
 
-use std::collections::{BTreeMap, HashSet};
+use std::cmp::{Ordering, Reverse};
+use std::collections::{BTreeMap, BinaryHeap, HashSet};
 
 use crate::model::{End, Item, Kind, Scope};
 
@@ -437,7 +438,8 @@ pub(crate) fn scope(scope: &Scope, param_reach: usize, spacing: Spacing, notes: 
             above.insert((vid_item[a], vid_item[b]));
         }
     }
-    for &(a, b) in &scope.before {
+    let before = crate::model::constraints(&scope.items, &scope.nets, &scope.order);
+    for &(a, b) in &before {
         let (va, vb) = (vert_of(a), vert_of(b));
         if va != vb && verts[va].layer == verts[vb].layer {
             above.insert((va, vb));
@@ -468,11 +470,17 @@ pub(crate) fn scope(scope: &Scope, param_reach: usize, spacing: Spacing, notes: 
     let candidates = [seat(&ordered, true), seat(&ordered, false), seat(&layers, true), seat(&layers, false)];
     let mut tops = None;
     for candidate in candidates {
-        let gaps = constraints(&verts, &candidate, &segs, scope, &shapes, &attached, &vert_of, spacing, &ties);
+        let gaps = constraints(&verts, &candidate, &segs, &before, &shapes, &attached, &vert_of, spacing, &ties);
         if let Some(t) = solve(verts.len(), &gaps) {
-            let t = compact(align(t, &gaps, &segs, verts.len()), &gaps, &segs, verts.len());
-            let heights: Vec<usize> = verts.iter().map(|v| v.height).collect();
-            let t = settle(t, &gaps, &segs, &heights);
+            let straight =
+                segs.iter().all(|s| s.weight <= 0 || t[s.a] as isize + s.a_off == t[s.b] as isize + s.b_off);
+            let t = if straight {
+                t
+            } else {
+                let t = compact(align(t, &gaps, &segs, verts.len()), &gaps, &segs, verts.len());
+                let heights: Vec<usize> = verts.iter().map(|v| v.height).collect();
+                settle(t, &gaps, &segs, &heights)
+            };
             tops = Some((t, candidate));
             break;
         }
@@ -661,43 +669,61 @@ fn order(verts: &[Vert], segs: &[Seg], mut layers: Vec<Vec<usize>>, above: &Hash
     };
     let mut best = layers.clone();
     let mut best_cross = crossings(&layers);
+    if best_cross == 0 {
+        return best;
+    }
+    let mut layer_above: Vec<Vec<(usize, usize)>> = vec![Vec::new(); layers.len()];
+    for &(u, v) in above {
+        debug_assert_eq!(verts[u].layer, verts[v].layer);
+        layer_above[verts[u].layer].push((u, v));
+    }
+    let mut pos = vec![f64::NAN; verts.len()];
+    let mut sum = vec![0.0; verts.len()];
+    let mut cnt = vec![0.0; verts.len()];
+    let mut key = vec![0.0; verts.len()];
+    let mut local = vec![usize::MAX; verts.len()];
     for round in 0..8 {
         let down = round % 2 == 0;
-        let range: Vec<usize> = if down { (1..last).collect() } else { (1..last).rev().collect() };
-        for l in range {
-            let mut pos = vec![f64::NAN; verts.len()];
+        for step in 1..last {
+            let l = if down { step } else { last - step };
             let nb = if down { l - 1 } else { l + 1 };
             for (i, &v) in layers[nb].iter().enumerate() {
                 pos[v] = i as f64;
             }
-            let height = |v: usize| verts[v].height.max(1) as f64 + 1.0;
-            let mut sum = vec![0.0; verts.len()];
-            let mut cnt = vec![0.0; verts.len()];
-            for s in segs {
+            for (i, &v) in layers[l].iter().enumerate() {
+                sum[v] = 0.0;
+                cnt[v] = 0.0;
+                key[v] = i as f64;
+            }
+            let seg_list = if down { &between[l] } else { &between[l + 1] };
+            for &s in seg_list {
                 let (me, other, other_off) = if down { (s.b, s.a, s.a_off) } else { (s.a, s.b, s.b_off) };
-                if verts[me].layer == l && !pos[other].is_nan() {
-                    sum[me] += pos[other] + (other_off.max(0) as f64) / height(other);
+                debug_assert_eq!(verts[me].layer, l);
+                if !pos[other].is_nan() {
+                    let height = verts[other].height.max(1) as f64 + 1.0;
+                    sum[me] += pos[other] + (other_off.max(0) as f64) / height;
                     cnt[me] += 1.0;
                 }
             }
-            let current: Vec<f64> = {
-                let mut c = vec![0.0; verts.len()];
-                for (i, &v) in layers[l].iter().enumerate() {
-                    c[v] = i as f64;
-                }
-                c
-            };
             let len = layers[l].len().max(1) as f64;
             let nb_len = layers[nb].len().max(1) as f64;
-            let key: Vec<f64> = (0..verts.len())
-                .map(|v| if cnt[v] > 0.0 { sum[v] / cnt[v] * len / nb_len } else { current[v] })
-                .collect();
-            layers[l] = constrained_sort(&layers[l], &key, above);
+            for &v in &layers[l] {
+                if cnt[v] > 0.0 {
+                    key[v] = sum[v] / cnt[v] * len / nb_len;
+                }
+            }
+            layers[l] = constrained_sort(&layers[l], &key, &layer_above[l], &mut local);
+            for &v in &layers[nb] {
+                pos[v] = f64::NAN;
+            }
         }
         let c = crossings(&layers);
         if c < best_cross {
             best_cross = c;
             best = layers.clone();
+            if best_cross == 0 {
+                return best;
+            }
         }
     }
     transpose(verts.len(), &between, &mut best, above);
@@ -737,19 +763,86 @@ fn transpose(verts: usize, between: &[Vec<&Seg>], layers: &mut [Vec<usize>], abo
     }
 }
 
-/// Sorts `layer` by `key`, keeping every pair in `above` in order.
-fn constrained_sort(layer: &[usize], key: &[f64], above: &HashSet<(usize, usize)>) -> Vec<usize> {
-    let mut left: Vec<usize> = layer.to_vec();
-    let mut out = Vec::with_capacity(layer.len());
-    while !left.is_empty() {
-        let pick = left
-            .iter()
-            .copied()
-            .filter(|&v| !left.iter().any(|&u| u != v && above.contains(&(u, v))))
-            .min_by(|&a, &b| key[a].total_cmp(&key[b]).then(a.cmp(&b)))
-            .unwrap_or(left[0]);
-        out.push(pick);
-        left.retain(|&v| v != pick);
+#[derive(Clone, Copy)]
+struct OrdKey(f64);
+
+impl PartialEq for OrdKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.total_cmp(&other.0).is_eq()
+    }
+}
+
+impl Eq for OrdKey {}
+
+impl PartialOrd for OrdKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for OrdKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+/// Sorts `layer` by `key`, keeping every same-layer pair in `edges` in order.
+fn constrained_sort(layer: &[usize], key: &[f64], edges: &[(usize, usize)], local: &mut [usize]) -> Vec<usize> {
+    if layer.len() < 2 {
+        return layer.to_vec();
+    }
+    if edges.is_empty() {
+        let mut out = layer.to_vec();
+        out.sort_by(|&a, &b| key[a].total_cmp(&key[b]).then(a.cmp(&b)));
+        return out;
+    }
+    for (i, &v) in layer.iter().enumerate() {
+        local[v] = i;
+    }
+    let k = layer.len();
+    let mut indeg = vec![0usize; k];
+    let mut succ = vec![Vec::new(); k];
+    for &(u, v) in edges {
+        let (lu, lv) = (local[u], local[v]);
+        debug_assert!(lu < k && lv < k);
+        indeg[lv] += 1;
+        succ[lu].push(lv);
+    }
+    let mut done = vec![false; k];
+    let mut ready: BinaryHeap<Reverse<(OrdKey, usize, usize)>> = (0..k)
+        .filter(|&i| indeg[i] == 0)
+        .map(|i| Reverse((OrdKey(key[layer[i]]), layer[i], i)))
+        .collect();
+    let mut out = Vec::with_capacity(k);
+    let mut next_unplaced = 0usize;
+    while out.len() < k {
+        let i = match ready.pop() {
+            Some(Reverse((_, _, i))) => {
+                if done[i] {
+                    continue;
+                }
+                i
+            }
+            None => {
+                while done[next_unplaced] {
+                    next_unplaced += 1;
+                }
+                next_unplaced
+            }
+        };
+        done[i] = true;
+        out.push(layer[i]);
+        for &j in &succ[i] {
+            if !done[j] {
+                indeg[j] -= 1;
+                if indeg[j] == 0 {
+                    ready.push(Reverse((OrdKey(key[layer[j]]), layer[j], j)));
+                }
+            }
+        }
+    }
+    for &v in layer {
+        local[v] = usize::MAX;
     }
     out
 }
@@ -796,7 +889,7 @@ fn constraints(
     verts: &[Vert],
     layers: &[Vec<usize>],
     segs: &[Seg],
-    scope: &Scope,
+    before: &[(usize, usize)],
     shapes: &[Shape],
     attached: &[Option<(usize, usize)>],
     vert_of: &dyn Fn(usize) -> usize,
@@ -831,7 +924,7 @@ fn constraints(
             None => shapes[a].word_row(),
         }
     };
-    for &(a, b) in &scope.before {
+    for &(a, b) in before {
         let (va, vb) = (vert_of(a), vert_of(b));
         if va == vb {
             continue;
@@ -928,15 +1021,14 @@ fn align(top: Vec<usize>, gaps: &[Gap], segs: &[Seg], n: usize) -> Vec<usize> {
     for _ in 0..200 {
         let mut best: Option<(i64, Vec<bool>, isize)> = None;
         for v in 0..n {
-            let mut deltas: Vec<isize> = segs
+            let mut deltas: Vec<isize> = adj[v]
                 .iter()
-                .filter_map(|s| {
+                .map(|&i| {
+                    let s = &segs[i];
                     if s.a == v {
-                        Some(row(&top, s.b, s.b_off) - row(&top, v, s.a_off))
-                    } else if s.b == v {
-                        Some(row(&top, s.a, s.a_off) - row(&top, v, s.b_off))
+                        row(&top, s.b, s.b_off) - row(&top, v, s.a_off)
                     } else {
-                        None
+                        row(&top, s.a, s.a_off) - row(&top, v, s.b_off)
                     }
                 })
                 .filter(|&d| d != 0)
@@ -991,20 +1083,6 @@ fn settle(top: Vec<usize>, gaps: &[Gap], segs: &[Seg], heights: &[usize]) -> Vec
     let mut top: Vec<isize> = top.into_iter().map(|t| t as isize).collect();
     let adj = adjacency(segs, n);
     let at = |top: &[isize], s: &Seg| (top[s.a] + s.a_off, top[s.b] + s.b_off);
-    let bent = |top: &[isize]| {
-        segs.iter().filter(|s| s.weight > 0).filter(|s| {
-            let (a, b) = at(top, s);
-            a != b
-        })
-        .count()
-    };
-    let length = |top: &[isize]| {
-        segs.iter().filter(|s| s.weight > 0).map(|s| {
-            let (a, b) = at(top, s);
-            (a - b).abs()
-        })
-        .sum::<isize>()
-    };
     let floor = top.iter().copied().min().unwrap_or(0);
     let ceiling = (0..n).map(|v| top[v] + heights[v] as isize).max().unwrap_or(0);
     for _ in 0..20 {
@@ -1046,9 +1124,11 @@ fn settle(top: Vec<usize>, gaps: &[Gap], segs: &[Seg], heights: &[usize]) -> Vec
                 .min(lo - floor);
             // Length is piecewise linear in the shift, so the best shift
             // straightens some wire with one end in the set, or is a bound.
-            let mut shifts: Vec<isize> = segs
+            // Because `set` is closed over all straight segments, shifting it
+            // uniformly never bends a straight segment.
+            let boundary: Vec<&Seg> = segs.iter().filter(|s| s.weight > 0 && set[s.a] != set[s.b]).collect();
+            let mut shifts: Vec<isize> = boundary
                 .iter()
-                .filter(|s| s.weight > 0 && set[s.a] != set[s.b])
                 .map(|s| {
                     let (a, b) = at(&top, s);
                     if set[s.a] { b - a } else { a - b }
@@ -1058,20 +1138,24 @@ fn settle(top: Vec<usize>, gaps: &[Gap], segs: &[Seg], heights: &[usize]) -> Vec
                 .collect();
             shifts.sort_by_key(|d| (d.abs(), *d));
             shifts.dedup();
-            let (was_bent, was_long) = (bent(&top), length(&top));
-            let mut best: Option<(isize, Vec<isize>)> = None;
+            let mut best: Option<(isize, isize)> = None;
             for d in shifts {
-                let mut tried = top.clone();
-                for &u in &members {
-                    tried[u] += d;
-                }
-                let long = length(&tried);
-                if bent(&tried) <= was_bent && long < was_long && best.as_ref().is_none_or(|(l, _)| long < *l) {
-                    best = Some((long, tried));
+                let delta: isize = boundary
+                    .iter()
+                    .map(|s| {
+                        let (a, b) = at(&top, s);
+                        let (da, db) = (if set[s.a] { d } else { 0 }, if set[s.b] { d } else { 0 });
+                        (a + da - b - db).abs() - (a - b).abs()
+                    })
+                    .sum();
+                if delta < 0 && best.is_none_or(|(best_delta, _)| delta < best_delta) {
+                    best = Some((delta, d));
                 }
             }
-            if let Some((_, t)) = best {
-                top = t;
+            if let Some((_, d)) = best {
+                for &u in &members {
+                    top[u] += d;
+                }
                 moved = true;
             }
         }
@@ -1089,8 +1173,6 @@ fn compact(top: Vec<usize>, gaps: &[Gap], segs: &[Seg], n: usize) -> Vec<usize> 
     for g in gaps {
         succ[g.a].push(g.b);
     }
-    let bent =
-        |top: &[isize]| segs.iter().filter(|s| s.weight > 0 && top[s.a] + s.a_off != top[s.b] + s.b_off).count();
     let adj = adjacency(segs, n);
     let group = |top: &[isize], v: usize| -> Vec<bool> {
         let mut seen = vec![false; n];
@@ -1102,7 +1184,7 @@ fn compact(top: Vec<usize>, gaps: &[Gap], segs: &[Seg], n: usize) -> Vec<usize> 
                 let w = if s.a == u { s.b } else { s.a };
                 (top[s.a] + s.a_off == top[s.b] + s.b_off).then_some(w)
             });
-            for w in straight.chain(succ[u].iter().copied()).collect::<Vec<_>>() {
+            for w in straight.chain(succ[u].iter().copied()) {
                 if !seen[w] {
                     seen[w] = true;
                     stack.push(w);
@@ -1128,20 +1210,14 @@ fn compact(top: Vec<usize>, gaps: &[Gap], segs: &[Seg], n: usize) -> Vec<usize> 
             if slack <= 0 {
                 continue;
             }
-            let was = bent(&top);
-            for d in (1..=slack).rev() {
-                let mut tried = top.clone();
-                for u in 0..n {
-                    if set[u] {
-                        tried[u] -= d;
-                    }
-                }
-                if bent(&tried) <= was {
-                    top = tried;
-                    moved = true;
-                    break;
+            // `set` is closed over all straight segments, so shifting it up
+            // by `slack` keeps every straight segment straight.
+            for u in 0..n {
+                if set[u] {
+                    top[u] -= slack;
                 }
             }
+            moved = true;
         }
         if !moved {
             break;
