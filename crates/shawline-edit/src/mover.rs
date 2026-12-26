@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use shawline_doc::Doc;
 use shawline_grid::{Cells, Dir, Grid, Pos, Rect};
 use shawline_shape::stroke::{self, Kind};
+use shawline_shape::structure::Mapping;
 use shawline_shape::{Diagram, EndKind, PortKind};
 
 use crate::canon::{Sheets, tidy};
@@ -31,12 +32,15 @@ const OTHER_CHAIN: u32 = 2;
 /// never preferred.
 const TIGHT: u32 = 4;
 
-/// A move's result, and the text it drew before tidying: the formatter
-/// keeps every box and text in order, so a map runs through `drawn`.
+/// A move's result, together with the placement mapping and shift already
+/// computed while checking it: the formatter keeps every box and text in
+/// order, so `map`'s box/text indices hold for `doc`.
 #[derive(Debug)]
 pub(crate) struct Moved {
     pub doc: Doc,
-    pub drawn: Doc,
+    pub map: Mapping,
+    pub shift: Shift,
+    pub tidied: bool,
 }
 
 pub(crate) fn move_box(doc: &Doc, corner: Pos, dr: isize, dc: isize) -> Result<Moved, Refusal> {
@@ -77,10 +81,12 @@ fn moved(
     budget: usize,
 ) -> Result<Moved, Refusal> {
     let canon = sheets.doc();
-    if dr == 0 && dc == 0 {
-        return Ok(Moved { doc: Doc::new(canon.text()), drawn: Doc::new(canon.text()) });
-    }
     let (grid, diagram) = sheets.canon();
+    if dr == 0 && dc == 0 {
+        let shift = shift_of(grid, diagram, index, 0, 0);
+        let map = Mapping::identity(diagram);
+        return Ok(Moved { doc: Doc::new(canon.text()), map, shift, tidied: sheets.tidied() });
+    }
     let rect = diagram.boxes[index].rect;
     let at = Pos::new(rect.top, rect.left);
     let changed = |why: &str| {
@@ -94,20 +100,20 @@ fn moved(
     let new_grid = drawn.grid().expect("edits write only repertoire characters");
     let new_diagram = drawn.diagram().expect("a sheet on the grid is recognized");
     let shift = shift_of(grid, diagram, index, dr, dc);
-    same((grid, diagram), (new_grid, new_diagram), &shift).map_err(changed)?;
+    let map = same((grid, diagram), (new_grid, new_diagram), &shift).map_err(changed)?;
     if codes(canon) != codes(&drawn) {
         return Err(changed(DIAGNOSTICS));
     }
     // The formatter tidies what the edit left loose (a constant pulled up to
     // its shortened wire). It keeps the structure, but not necessarily the box.
-    let result = tidy(Doc::new(drawn.text())).map_err(changed)?;
+    let result = tidy(drawn).map_err(changed)?;
     let moved = shift.rect(rect);
     let boxes = &result.diagram().expect("a canonical sheet is on the grid").boxes;
     if !boxes.iter().any(|b| b.rect == moved) {
         let why = "the box wouldn't stay there once the sheet is tidied; try one cell further";
         return Err(Refusal::new(at, RefusalKind::Changed, why));
     }
-    Ok(Moved { doc: result, drawn })
+    Ok(Moved { doc: result, map, shift, tidied: sheets.tidied() })
 }
 
 /// Node box `index` redrawn in place as `cells`, which cover all of
@@ -727,6 +733,16 @@ impl<'a> Mover<'a> {
                 .filter(|&(j, _)| j != i)
                 .map(|(_, e)| e.target)
                 .collect();
+            let mut chain_index = HashMap::with_capacity(end.chain.cells.len());
+            for (idx, &p) in end.chain.cells.iter().enumerate() {
+                chain_index.entry(p).or_insert(idx);
+            }
+            let gap = end
+                .chain
+                .open
+                .as_ref()
+                .map(|open| open.gap.iter().copied().collect())
+                .unwrap_or_default();
             let terrain = EndTerrain {
                 mover: self,
                 work: &work,
@@ -735,6 +751,8 @@ impl<'a> Mover<'a> {
                 others: &others,
                 targets: &targets,
                 usable_from: usable_from(end, &work, &self.footprint, &targets),
+                chain_index,
+                gap,
             };
             let start = Start { pos: end.new_port, heading: Some(end.side), straight: true };
             let found = shawline_route::search(&terrain, start, budget).map_err(|miss| (i, miss))?;
@@ -845,6 +863,10 @@ struct EndTerrain<'a> {
     /// Other ends' start cells.
     targets: &'a HashSet<Pos>,
     usable_from: usize,
+    /// First occurrence index of each chain cell, matching linear `.position()`.
+    chain_index: HashMap<Pos, usize>,
+    /// Gap cells before an open end's text.
+    gap: HashSet<Pos>,
 }
 
 /// How a route ends.
@@ -862,14 +884,13 @@ enum Join {
 
 impl EndTerrain<'_> {
     fn join(&self, p: Pos) -> Option<Join> {
-        let c = &self.end.chain;
-        if let Some(i) = c.cells.iter().position(|&q| q == p) {
+        if let Some(&i) = self.chain_index.get(&p) {
             return (i >= self.usable_from).then_some(Join::Chain(i));
         }
-        if c.anchor.is_some_and(|(a, _)| a == p) {
+        if self.end.chain.anchor.is_some_and(|(a, _)| a == p) {
             return Some(Join::Anchor);
         }
-        if c.open.as_ref().is_some_and(|open| open.gap.contains(&p)) {
+        if self.gap.contains(&p) {
             return Some(Join::Gap);
         }
         self.own.contains(&p).then_some(Join::Tee)

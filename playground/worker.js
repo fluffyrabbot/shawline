@@ -7,7 +7,7 @@
 // A request is `{ kind, src, rev }`, where `kind` is "run", "trace",
 // "repairs" or "layout", which also has the `edit` to make. The page's
 // memory isn't shared, so it sends the text rather than its Doc.
-import init, { Doc, apply, run, trace } from "./pkg/shawline_wasm.js";
+import init, { Doc, apply_layout, run, trace } from "./pkg/shawline_wasm.js";
 
 const ready = init();
 
@@ -20,16 +20,15 @@ const SPENT_BYTES = 64 * 2 ** 20;
 
 /**
  * Tidy's or Inline's answer: `{ ok: true, text, tidied }`, or `apply`'s
- * refusal. The map stays behind, since a redrawn sheet's finds nothing
- * (studio.js, `REDRAWN`).
+ * refusal. Calls `apply_layout` to skip constructing a `Mapping`, since a
+ * redrawn sheet's finds nothing (studio.js, `REDRAWN`).
  */
 function layout(src, edit) {
   const sheet = new Doc(src);
-  const result = apply(sheet, edit);
+  const result = apply_layout(sheet, edit);
   sheet.free();
   if (!result.ok) return result;
   const answer = { ok: true, text: result.doc.text, tidied: result.tidied };
-  result.map?.free();
   result.doc.free();
   return answer;
 }

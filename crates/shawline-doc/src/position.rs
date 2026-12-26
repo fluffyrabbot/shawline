@@ -30,6 +30,83 @@ impl Encoding {
     }
 }
 
+/// Cached raw line byte starts for `text`, so mapping many positions on the
+/// same revision looks up lines in `O(1)` instead of rescanning from byte 0.
+pub struct Lines<'a> {
+    text: &'a str,
+    starts: Vec<usize>,
+}
+
+impl<'a> Lines<'a> {
+    /// Indexes every raw line start in `text`.
+    pub fn new(text: &'a str) -> Self {
+        let mut starts = vec![0];
+        for (i, b) in text.bytes().enumerate() {
+            if b == b'\n' {
+                starts.push(i + 1);
+            }
+        }
+        Self { text, starts }
+    }
+
+    /// The underlying text.
+    pub fn text(&self) -> &'a str {
+        self.text
+    }
+
+    /// Number of raw lines (`text.split('\n').count()`).
+    pub fn row_count(&self) -> usize {
+        self.starts.len()
+    }
+
+    /// Byte offset of raw line `row`, or `None` past the last line.
+    pub fn row_start(&self, row: usize) -> Option<usize> {
+        self.starts.get(row).copied()
+    }
+
+    /// Line `row` without its line ending, as [`line`] returns it.
+    pub fn line(&self, row: usize) -> &'a str {
+        let Some(&start) = self.starts.get(row) else { return "" };
+        let end = self.starts.get(row + 1).map_or(self.text.len(), |&next| next - 1);
+        let l = &self.text[start..end];
+        l.strip_suffix('\r').unwrap_or(l)
+    }
+
+    /// The character index on the raw line of grid cell `p`.
+    pub fn raw_col(&self, p: Pos) -> usize {
+        raw_col(self.text, p)
+    }
+
+    /// The units before character index `col` on line `row`.
+    pub fn units_before(&self, enc: Encoding, row: usize, col: usize) -> u32 {
+        units_before_line(self.line(row), enc, col)
+    }
+
+    /// The character index on line `row` that `units` units reach.
+    pub fn col_at(&self, enc: Encoding, row: usize, units: u32) -> usize {
+        col_at_line(self.line(row), enc, units)
+    }
+
+    /// The units before grid cell `p` on its line.
+    pub fn cell_units(&self, enc: Encoding, p: Pos) -> u32 {
+        self.units_before(enc, p.row, self.raw_col(p))
+    }
+
+    /// The grid cell `units` units into line `row`.
+    pub fn cell_at(&self, enc: Encoding, row: usize, units: u32) -> Pos {
+        let col = self.col_at(enc, row, units);
+        let bom = usize::from(row == 0 && self.text.starts_with(BOM));
+        Pos::new(row, col.saturating_sub(bom))
+    }
+
+    /// The line and units just past the last character of the text.
+    pub fn end(&self, enc: Encoding) -> (usize, u32) {
+        let row = self.starts.len() - 1;
+        let last = &self.text[self.starts[row]..];
+        (row, last.chars().map(|c| enc.units(c)).sum())
+    }
+}
+
 /// Line `row` of `text` without its line ending, as the grid splits it.
 pub fn line(text: &str, row: usize) -> &str {
     let l = text.split('\n').nth(row).unwrap_or("");
@@ -42,11 +119,11 @@ pub fn raw_col(text: &str, p: Pos) -> usize {
     p.col + usize::from(p.row == 0 && text.starts_with(BOM))
 }
 
-/// The units before character index `col` on line `row`. Columns past the
-/// end of the line count one unit each, like the grid's implicit spaces.
-pub fn units_before(text: &str, enc: Encoding, row: usize, col: usize) -> u32 {
+/// The units before character index `col` on a single line `raw` (already
+/// stripped of its line ending).
+pub fn units_before_line(raw: &str, enc: Encoding, col: usize) -> u32 {
     let (mut units, mut seen) = (0u32, 0usize);
-    for c in line(text, row).chars().take(col) {
+    for c in raw.chars().take(col) {
         units += enc.units(c);
         seen += 1;
     }
@@ -54,13 +131,17 @@ pub fn units_before(text: &str, enc: Encoding, row: usize, col: usize) -> u32 {
     units.saturating_add(past)
 }
 
-/// The character index on line `row` that `units` units reach. An offset
-/// inside a character (half a surrogate pair) rounds down to its start.
-/// Past the end of the line each unit is one column, counted in one step,
-/// since a caller may pass any `u32`.
-pub fn col_at(text: &str, enc: Encoding, row: usize, units: u32) -> usize {
+/// The units before character index `col` on line `row`. Columns past the
+/// end of the line count one unit each, like the grid's implicit spaces.
+pub fn units_before(text: &str, enc: Encoding, row: usize, col: usize) -> u32 {
+    units_before_line(line(text, row), enc, col)
+}
+
+/// The character index on a single line `raw` (already stripped of its line
+/// ending) that `units` units reach.
+pub fn col_at_line(raw: &str, enc: Encoding, units: u32) -> usize {
     let (mut seen, mut col) = (0u32, 0usize);
-    for c in line(text, row).chars() {
+    for c in raw.chars() {
         let next = seen.saturating_add(enc.units(c));
         if next > units {
             return col;
@@ -69,6 +150,14 @@ pub fn col_at(text: &str, enc: Encoding, row: usize, units: u32) -> usize {
         col += 1;
     }
     col.saturating_add((units - seen) as usize)
+}
+
+/// The character index on line `row` that `units` units reach. An offset
+/// inside a character (half a surrogate pair) rounds down to its start.
+/// Past the end of the line each unit is one column, counted in one step,
+/// since a caller may pass any `u32`.
+pub fn col_at(text: &str, enc: Encoding, row: usize, units: u32) -> usize {
+    col_at_line(line(text, row), enc, units)
 }
 
 /// The units before grid cell `p` on its line.
@@ -152,5 +241,28 @@ mod tests {
         assert_eq!(cell_of_offset(text, enc, 1), Pos::new(0, 0));
         assert_eq!(cell_of_offset(text, enc, 0), Pos::new(0, 0));
         assert_eq!(offset_of_cell(text, enc, Pos::new(1, 1)), 8);
+    }
+
+    #[test]
+    fn lines_cache_matches_free_functions() {
+        for text in ["", TEXT, "\u{feff}𐑐 x\n𐑐 x\n"] {
+            let lines = Lines::new(text);
+            for enc in [Encoding::Utf16, Encoding::Utf32] {
+                assert_eq!(lines.end(enc), end(text, enc));
+                for row in 0..=lines.row_count() {
+                    assert_eq!(lines.line(row), line(text, row));
+                    for col in [0, 1, 4, 12, 30] {
+                        let p = Pos::new(row, col);
+                        assert_eq!(lines.raw_col(p), raw_col(text, p));
+                        assert_eq!(lines.units_before(enc, row, col), units_before(text, enc, row, col));
+                        assert_eq!(lines.cell_units(enc, p), cell_units(text, enc, p));
+                    }
+                    for units in [0, 1, 3, 12, 40] {
+                        assert_eq!(lines.col_at(enc, row, units), col_at(text, enc, row, units));
+                        assert_eq!(lines.cell_at(enc, row, units), cell_at(text, enc, row, units));
+                    }
+                }
+            }
+        }
     }
 }

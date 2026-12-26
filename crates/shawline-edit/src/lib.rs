@@ -46,11 +46,11 @@ mod wiring;
 use std::fmt;
 
 use shawline_doc::Doc;
-use shawline_grid::{Cells, Code, Dir, Grid, Pos, Rect};
-use shawline_shape::{BoxShape, Diagram};
+use shawline_grid::{Code, Dir, Pos, Rect};
+use shawline_shape::BoxShape;
 pub use shawline_shape::structure::Mapping;
 
-use shawline_route::{BUDGET, CELL, CLEARANCE, Cell, Miss, Start, Terrain};
+use shawline_route::Miss;
 
 /// Why an edit was refused. The sheet is unchanged.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -175,7 +175,7 @@ impl Refusal {
 ///
 /// - **Wires follow.** Each wire attached to one of the box's ports keeps its
 ///   far end and its author-drawn segments. Only the stretch that must change
-///   is re-routed with [`route`].
+///   is re-routed with [`shawline_route::search`].
 /// - **Nothing else moves.** Other boxes, wires and text stay where they are.
 ///   Studio principle 6: authorship stays with the author.
 /// - **The result is canonical.** Formatting it changes nothing, so a moved
@@ -185,28 +185,7 @@ impl Refusal {
 ///   search budget.
 pub fn move_box(doc: &Doc, corner: Pos, dr: isize, dc: isize) -> Result<Edited, Refusal> {
     let moved = mover::move_box(doc, corner, dr, dc)?;
-    Ok(mapped::moved(doc, corner, dr, dc, moved))
-}
-
-/// The cheapest orthogonal path for a wire from cell `from` to cell `to`,
-/// through cells that are blank in `doc` (both ends included in the path).
-///
-/// Cost follows the formatter's aesthetics (SPEC §11–§12): each cell costs 1,
-/// each bend costs more, each crossing of an existing wire much more, and a
-/// cell beside a box border or another wire costs a little extra (clearance).
-/// The search is best-first with a fixed budget of expanded cells. `None`
-/// when no path exists or the budget runs out, so a caller can't hang.
-pub fn route(doc: &Doc, from: Pos, to: Pos) -> Option<Vec<Pos>> {
-    let (grid, diagram) = (doc.grid().ok()?, doc.diagram()?);
-    let sheet = Plain::new(grid, diagram, from, to);
-    if sheet.cell(from) != Cell::Free || sheet.cell(to) != Cell::Free {
-        return None;
-    }
-    if from == to {
-        return Some(vec![from]);
-    }
-    let start = Start { pos: from, heading: None, straight: false };
-    shawline_route::search(&sheet, start, &mut { BUDGET }).ok().map(|found| found.path)
+    Ok(mapped::moved(doc, moved))
 }
 
 // ---------------------------------------------------------------------------
@@ -1200,57 +1179,6 @@ pub fn wire_sources(doc: &Doc) -> Vec<Option<Pos>> {
     wiring::wire_sources(doc)
 }
 
-/// A sheet as [`route`] sees it: blank cells are free except where a new
-/// stroke would touch an existing wire end, port or text gap, straight
-/// wire lines may be crossed, and box borders (title gaps included) wall
-/// regions off.
-struct Plain<'a> {
-    grid: &'a Grid,
-    diagram: &'a Diagram,
-    walls: Cells<bool>,
-    /// The ends may sit where a wire meets a port.
-    ends: [Pos; 2],
-}
-
-impl<'a> Plain<'a> {
-    fn new(grid: &'a Grid, diagram: &'a Diagram, from: Pos, to: Pos) -> Self {
-        let mut walls = sheet::borders(diagram);
-        sheet::keep_clear(grid, diagram, |_, _| false).into_iter().for_each(|(_, p)| walls.set(p, true));
-        Self { grid, diagram, walls, ends: [from, to] }
-    }
-
-    fn stroke(&self, p: Pos) -> bool {
-        self.diagram.strokes.get(p).is_some()
-    }
-}
-
-impl Terrain for Plain<'_> {
-    fn cell(&self, p: Pos) -> Cell {
-        if p.row >= self.grid.height()
-            || p.col >= self.grid.width()
-            || (self.walls.get(p) && !self.ends.contains(&p))
-        {
-            return Cell::Blocked;
-        }
-        match self.grid.get(p) {
-            ' ' => Cell::Free,
-            '─' | '-' => Cell::Line(true),
-            '│' | '|' => Cell::Line(false),
-            _ => Cell::Blocked,
-        }
-    }
-
-    fn extra(&self, p: Pos) -> u32 {
-        let near =
-            Dir::ALL.into_iter().filter_map(|d| p.step(d)).filter(|&q| self.stroke(q)).count();
-        near as u32 * CLEARANCE
-    }
-
-    fn goal(&self, p: Pos, _heading: Dir) -> Option<u32> {
-        (p == self.ends[1]).then(|| CELL + self.extra(p))
-    }
-}
-
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -1274,8 +1202,8 @@ mod tests_repair;
 ///   when it is larger than the layout's limits, `Changed` when no drawing
 ///   passed the layout's checks.
 pub fn tidy(doc: &Doc) -> Result<Edited, Refusal> {
-    let text = shawline_layout::relayout(doc).map_err(laid_out)?;
-    Ok(redrawn(doc, text))
+    let new = shawline_layout::relayout_doc(doc).map_err(laid_out)?;
+    Ok(redrawn(doc, new))
 }
 
 /// Replaces the call whose box or word holds `at` with the body of the
@@ -1300,15 +1228,15 @@ pub fn inline(doc: &Doc, at: Pos) -> Result<Edited, Refusal> {
     // by what it names. A cell that names nothing carries over as one that
     // holds nothing, which the layout refuses. A sheet with errors is
     // refused by the layout, with its own words.
-    let text = if doc.has_errors() {
-        shawline_layout::inline(doc, at)
+    let new = if doc.has_errors() {
+        shawline_layout::inline_doc(doc, at)
     } else {
         let sheets = canon::Sheets::read(doc, at)?;
         let cell = sheets.entity(at).or_else(|| sheets.place(at)).unwrap_or(Pos::new(usize::MAX, usize::MAX));
-        shawline_layout::inline(sheets.doc(), cell)
+        shawline_layout::inline_doc(sheets.doc(), cell)
     };
-    let text = text.map_err(|r| Refusal { at, ..laid_out(r) })?;
-    Ok(redrawn(doc, text))
+    let new = new.map_err(|r| Refusal { at, ..laid_out(r) })?;
+    Ok(redrawn(doc, new))
 }
 
 /// A layout refusal in the edit contract's terms.
@@ -1323,10 +1251,14 @@ fn laid_out(r: shawline_layout::Refusal) -> Refusal {
     Refusal::new(Pos::new(0, 0), kind, r.reason)
 }
 
-/// A revision drawn afresh: parts are found again only by what they join,
-/// since nothing keeps its place.
-fn redrawn(doc: &Doc, text: String) -> Edited {
-    let new = Doc::new(text);
-    let map = mapped::map(mapped::before(doc), mapped::read(&new), |_| None);
+/// A revision drawn afresh: nothing keeps its place, so every old box, text
+/// and wire maps to `None`.
+fn redrawn(doc: &Doc, new: Doc) -> Edited {
+    let old = mapped::before(doc).1;
+    let map = Mapping {
+        boxes: vec![None; old.boxes.len()],
+        texts: vec![None; old.texts.len()],
+        wires: vec![None; old.wires.len()],
+    };
     Edited { doc: new, map, tidied: mapped::tidied(doc) }
 }

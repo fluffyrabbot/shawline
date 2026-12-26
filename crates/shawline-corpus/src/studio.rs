@@ -28,9 +28,9 @@
 use std::fmt::Write;
 
 use shawline_doc::Doc;
-use shawline_edit::{Axis, Edit, Insertion, RefusalKind, apply};
+use shawline_edit::{Axis, Edit, Insertion, Refusal, RefusalKind, apply};
 use shawline_grid::{Dir, Grid, Pos};
-use shawline_shape::{PortKind, TextKind, recognize};
+use shawline_shape::{Diagram, PortKind, TextKind, recognize};
 use shawline_syntax::ast::{Endpoint, Graph, NodeKind, Sheet};
 
 /// One wire, named by cells as the edit contract names endpoints.
@@ -135,7 +135,10 @@ fn collect_calls(graph: &Graph, out: &mut Vec<Call>) {
 /// inside a definition that aren't switches (no dividers, no selector on
 /// the top edge).
 pub fn node_corners(src: &str) -> Vec<Pos> {
-    let diagram = recognize(&Grid::parse(src).expect("a valid program"));
+    node_corners_of(&recognize(&Grid::parse(src).expect("a valid program")))
+}
+
+fn node_corners_of(diagram: &Diagram) -> Vec<Pos> {
     diagram
         .boxes
         .iter()
@@ -154,6 +157,14 @@ pub fn rewire(src: &str, sheet: &Sheet) -> Option<Vec<Edit>> {
         return None;
     }
     let diagram = recognize(&Grid::parse(src).expect("a valid program"));
+    rewire_of(&diagram, sheet)
+}
+
+fn rewire_of(diagram: &Diagram, sheet: &Sheet) -> Option<Vec<Edit>> {
+    let editable: Vec<Link> = links(sheet).into_iter().filter(|l| l.editable).collect();
+    if editable.is_empty() {
+        return None;
+    }
     let mut steps: Vec<Edit> =
         editable.iter().map(|l| Edit::RemoveWire(diagram.wires[l.wire].cells[0])).collect();
     let mut connects: Vec<(Pos, Pos)> =
@@ -200,7 +211,11 @@ pub fn rebuilds(sheet: &Sheet) -> Vec<(Call, Vec<Edit>)> {
 
 /// One move per node box and direction: up, down, left, right.
 pub fn moves(src: &str) -> Vec<Edit> {
-    node_corners(src)
+    moves_of(&recognize(&Grid::parse(src).expect("a valid program")))
+}
+
+fn moves_of(diagram: &Diagram) -> Vec<Edit> {
+    node_corners_of(diagram)
         .into_iter()
         .flat_map(|corner| {
             [(-1, 0), (1, 0), (0, -1), (0, 1)].map(|(dr, dc)| Edit::Move { corner, dr, dc })
@@ -248,10 +263,15 @@ pub fn insertions(sheet: &Sheet) -> Vec<(Pos, Vec<[Edit; 2]>)> {
 /// text where the step before left it: a constant grows and shrinks at its
 /// left end.
 pub fn retexts(src: &str) -> Vec<Vec<Edit>> {
-    let diagram = recognize(&Grid::parse(src).expect("a valid program"));
     let doc = Doc::new(src);
+    let diagram = doc.diagram().expect("a valid program");
+    let sheet = doc.sheet().expect("a valid program");
+    retexts_of(diagram, sheet)
+}
+
+fn retexts_of(diagram: &Diagram, sheet: &Sheet) -> Vec<Vec<Edit>> {
     let mut constants: Vec<Pos> = Vec::new();
-    for def in &doc.sheet().expect("a valid program").definitions {
+    for def in &sheet.definitions {
         collect_constants(&def.body, &mut constants);
     }
     constants.sort();
@@ -311,6 +331,10 @@ fn collect_constants(graph: &Graph, out: &mut Vec<Pos>) {
 pub fn build(src: &str, sheet: &Sheet) -> Vec<Edit> {
     let grid = Grid::parse(src).expect("a valid program");
     let diagram = recognize(&grid);
+    build_of(&grid, &diagram, sheet)
+}
+
+fn build_of(grid: &Grid, diagram: &Diagram, sheet: &Sheet) -> Vec<Edit> {
     let raw = |t: &shawline_shape::Text| -> String {
         (0..t.width).map(|k| grid.get(Pos::new(t.pos.row, t.pos.col + k))).collect()
     };
@@ -458,69 +482,84 @@ fn collect_inline(graph: &Graph, out: &mut Vec<Inline>) {
     }
 }
 
-/// Runs `steps` from `src` until one is refused, writing a line per step.
-fn walk(out: &mut String, indent: &str, src: &str, steps: &[Edit]) {
-    let mut doc = Doc::new(src);
+/// Runs `steps` from `start` until one is refused, writing a line per step.
+/// Returns the refusal if one stopped the sequence.
+fn walk_doc(out: &mut String, indent: &str, start: &Doc, steps: &[Edit]) -> Option<Refusal> {
+    let mut owned: Option<Doc> = None;
     for step in steps {
-        match apply(&doc, step) {
+        let cur = owned.as_ref().unwrap_or(start);
+        match apply(cur, step) {
             Ok(next) => {
                 writeln!(out, "{indent}{step} ok {}", digest(next.doc.text())).unwrap();
-                doc = next.doc;
+                owned = Some(next.doc);
             }
             Err(refusal) => {
                 writeln!(out, "{indent}{step} refused {} {}", refusal.kind, refusal.at).unwrap();
-                return;
+                return Some(refusal);
             }
         }
     }
+    None
 }
 
 /// The `.studio` dump of a valid program.
 pub fn dump(src: &str) -> String {
-    let doc = Doc::new(src);
-    let sheet = match doc.sheet() {
-        Some(sheet) if !doc.has_errors() => sheet,
-        _ => return "not a valid program\n".to_owned(),
+    dump_doc(&Doc::new(src))
+}
+
+/// The `.studio` dump of a pre-parsed revision, reusing its readings and
+/// running each move once (collecting blocked moves directly for `room`).
+pub fn dump_doc(doc: &Doc) -> String {
+    let Ok((grid, diagram, sheet)) = doc.analysis() else {
+        return "not a valid program\n".to_owned();
     };
+    if doc.has_errors() {
+        return "not a valid program\n".to_owned();
+    }
     let mut out = String::new();
-    if let Some(steps) = rewire(src, sheet) {
+    if let Some(steps) = rewire_of(diagram, sheet) {
         out.push_str("rewire\n");
-        walk(&mut out, "  ", src, &steps);
+        walk_doc(&mut out, "  ", doc, &steps);
     }
     for (call, steps) in rebuilds(sheet) {
         writeln!(out, "rebuild {} {}", call.word, call.corner).unwrap();
-        walk(&mut out, "  ", src, &steps);
+        walk_doc(&mut out, "  ", doc, &steps);
     }
-    for step in moves(src) {
-        walk(&mut out, "", src, &[step]);
+    let mut blocked = Vec::new();
+    for step in moves_of(diagram) {
+        if let Some(refusal) = walk_doc(&mut out, "", doc, std::slice::from_ref(&step))
+            && matches!(refusal.kind, RefusalKind::Blocked(_))
+        {
+            blocked.push(Edit::MakeRoom(Box::new(step)));
+        }
     }
-    let rooms = rooms(src);
-    if !rooms.is_empty() {
+    if !blocked.is_empty() {
         out.push_str("room\n");
-        for step in rooms {
-            walk(&mut out, "  ", src, &[step]);
+        for step in blocked {
+            walk_doc(&mut out, "  ", doc, &[step]);
         }
     }
     for (corner, pairs) in insertions(sheet) {
         writeln!(out, "insert {corner}").unwrap();
         for pair in pairs {
-            walk(&mut out, "  ", src, &pair);
+            walk_doc(&mut out, "  ", doc, &pair);
         }
     }
-    let retexts = retexts(src);
+    let retexts = retexts_of(diagram, sheet);
     if !retexts.is_empty() {
         out.push_str("retext\n");
         for steps in retexts {
-            walk(&mut out, "  ", src, &steps);
+            walk_doc(&mut out, "  ", doc, &steps);
         }
     }
     out.push_str("build\n");
-    walk(&mut out, "  ", EMPTY, &build(src, sheet));
-    let extractions = extractions(src);
+    let empty = Doc::new(EMPTY);
+    walk_doc(&mut out, "  ", &empty, &build_of(grid, diagram, sheet));
+    let extractions = extractions_of(diagram);
     if !extractions.is_empty() {
         out.push_str("extract\n");
         for step in extractions {
-            walk(&mut out, "  ", src, &[step]);
+            walk_doc(&mut out, "  ", doc, &[step]);
         }
     }
     out
@@ -532,7 +571,11 @@ pub const EXTRACTED: &str = "𐑐𐑸𐑑";
 
 /// One extraction per node box, of that box on its own.
 pub fn extractions(src: &str) -> Vec<Edit> {
-    node_corners(src)
+    extractions_of(&recognize(&Grid::parse(src).expect("a valid program")))
+}
+
+fn extractions_of(diagram: &Diagram) -> Vec<Edit> {
+    node_corners_of(diagram)
         .into_iter()
         .map(|corner| Edit::Extract { picks: vec![corner], name: EXTRACTED.to_owned() })
         .collect()

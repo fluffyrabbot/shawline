@@ -1,66 +1,63 @@
 //! The router's preferences, and one move per way a wire meets a box.
 
 use shawline_doc::Doc;
-use shawline_grid::{Dir, Pos};
+use shawline_grid::{Cells, Dir, Pos};
+use shawline_shape::Diagram;
 
-use shawline_route::{BUDGET, CELL, Cell, Miss, Start, Terrain};
-use text::{move_box, route};
+use shawline_route::{BUDGET, CELL, CLEARANCE, Cell, Miss, Start, Terrain};
+use crate::{Anchor, Edited, Refusal, move_box};
 
-/// The edits over plain text, as these tests were written before edits took
-/// revisions (P8 wave 1).
-mod text {
-    use shawline_doc::Doc;
-    use shawline_grid::Pos;
+struct Plain<'a> {
+    grid: &'a Grid,
+    diagram: &'a Diagram,
+    walls: Cells<bool>,
+    ends: [Pos; 2],
+}
 
-    use crate::{Anchor, Candidate, Edited, Endpoint, Refusal};
-
-    fn text(result: Result<Edited, Refusal>) -> Result<String, Refusal> {
-        result.map(|edited| edited.doc.text().to_owned())
+impl Terrain for Plain<'_> {
+    fn cell(&self, p: Pos) -> Cell {
+        if p.row >= self.grid.height()
+            || p.col >= self.grid.width()
+            || (self.walls.get(p) && !self.ends.contains(&p))
+        {
+            return Cell::Blocked;
+        }
+        match self.grid.get(p) {
+            ' ' => Cell::Free,
+            '─' | '-' => Cell::Line(true),
+            '│' | '|' => Cell::Line(false),
+            _ => Cell::Blocked,
+        }
     }
 
-    pub fn move_box(src: &str, corner: Pos, dr: isize, dc: isize) -> Result<String, Refusal> {
-        text(crate::move_box(&Doc::new(src), corner, dr, dc))
+    fn extra(&self, p: Pos) -> u32 {
+        let near = Dir::ALL
+            .into_iter()
+            .filter_map(|d| p.step(d))
+            .filter(|&q| self.diagram.strokes.get(q).is_some())
+            .count();
+        near as u32 * CLEARANCE
     }
 
-    pub fn route(src: &str, from: Pos, to: Pos) -> Option<Vec<Pos>> {
-        crate::route(&Doc::new(src), from, to)
+    fn goal(&self, p: Pos, _heading: Dir) -> Option<u32> {
+        (p == self.ends[1]).then(|| CELL + self.extra(p))
     }
+}
 
-    pub fn connect(src: &str, from: Pos, to: Pos) -> Result<String, Refusal> {
-        text(crate::connect(&Doc::new(src), from, to))
+fn route(src: &str, from: Pos, to: Pos) -> Option<Vec<Pos>> {
+    let doc = Doc::new(src);
+    let (grid, diagram) = (doc.grid().ok()?, doc.diagram()?);
+    let mut walls = crate::sheet::borders(diagram);
+    crate::sheet::keep_clear(grid, diagram, |_, _| false).into_iter().for_each(|(_, p)| walls.set(p, true));
+    let sheet = Plain { grid, diagram, walls, ends: [from, to] };
+    if sheet.cell(from) != Cell::Free || sheet.cell(to) != Cell::Free {
+        return None;
     }
-
-    pub fn remove_wire(src: &str, at: Pos) -> Result<String, Refusal> {
-        text(crate::remove_wire(&Doc::new(src), at))
+    if from == to {
+        return Some(vec![from]);
     }
-
-    pub fn disconnect(src: &str, to: Pos) -> Result<String, Refusal> {
-        text(crate::disconnect(&Doc::new(src), to))
-    }
-
-    pub fn place_node(src: &str, corner: Pos, word: &str, inputs: u16, outputs: u16) -> Result<String, Refusal> {
-        crate::place_node(&Doc::new(src), corner, word, inputs, outputs).map(|placed| placed.doc.text().to_owned())
-    }
-
-    pub fn remove_node(src: &str, corner: Pos) -> Result<String, Refusal> {
-        text(crate::remove_node(&Doc::new(src), corner))
-    }
-
-    pub fn palette(src: &str, from: Option<Pos>) -> Vec<Candidate> {
-        crate::palette(&Doc::new(src), from)
-    }
-
-    pub fn endpoints(src: &str) -> (Vec<Endpoint>, Vec<Endpoint>) {
-        crate::endpoints(&Doc::new(src))
-    }
-
-    pub fn preview(src: &str, from: Pos, to: Pos) -> Option<Vec<Pos>> {
-        crate::preview(&Doc::new(src), Anchor::Source(from), to).map(|preview| preview.path)
-    }
-
-    pub fn wire_sources(src: &str) -> Vec<Option<Pos>> {
-        crate::wire_sources(&Doc::new(src))
-    }
+    let start = Start { pos: from, heading: None, straight: false };
+    shawline_route::search(&sheet, start, &mut { BUDGET }).ok().map(|found| found.path)
 }
 
 /// The canonical form of `src`, from a fresh revision.
@@ -80,7 +77,11 @@ fn outputs(src: &str) -> Vec<String> {
 
 /// Moves the box and checks the result is canonical and means the same.
 fn moved(src: &str, corner: Pos, dr: isize, dc: isize) -> String {
-    let text = move_box(src, corner, dr, dc).unwrap_or_else(|r| panic!("refused: {r:?}"));
+    let text = move_box(&Doc::new(src), corner, dr, dc)
+        .unwrap_or_else(|r| panic!("refused: {r:?}"))
+        .doc
+        .text()
+        .to_owned();
     assert_eq!(format(&text), text, "not canonical");
     assert_eq!(outputs(&text), outputs(src), "{text}");
     text
@@ -186,11 +187,11 @@ fn a_held_name_refuses_to_be_crowded() {
 │                 │
 ╰─────────────────╯
 ";
-    let refusal = move_box(src, Pos::new(2, 8), 0, -4).unwrap_err();
+    let refusal = move_box(&Doc::new(src), Pos::new(2, 8), 0, -4).unwrap_err();
     assert_eq!(refusal.at, Pos::new(3, 8));
     assert!(refusal.reason.contains("from 𐑨"), "{refusal:?}");
     // One cell less and the wire keeps a cell of its own.
-    assert!(move_box(src, Pos::new(2, 8), 0, -3).unwrap().contains("▶ 𐑨 ─▶ 𐑖 ├"));
+    assert!(move_box(&Doc::new(src), Pos::new(2, 8), 0, -3).unwrap().doc.text().contains("▶ 𐑨 ─▶ 𐑖 ├"));
 }
 
 #[test]
@@ -254,23 +255,28 @@ fn a_definition_takes_its_output_names_along() {
 
 #[test]
 fn refusals_say_why() {
-    let none = move_box(ARITH, Pos::new(3, 3), 0, 1).unwrap_err();
+    let none = move_box(&Doc::new(ARITH), Pos::new(3, 3), 0, 1).unwrap_err();
     assert_eq!(none.at, Pos::new(3, 3));
-    let out = move_box(ARITH, Pos::new(2, 8), 0, 9).unwrap_err();
+    let out = move_box(&Doc::new(ARITH), Pos::new(2, 8), 0, 9).unwrap_err();
     assert!(out.reason.contains("leave its definition"), "{out:?}");
-    let onto = move_box(ARITH, Pos::new(2, 8), 0, -6).unwrap_err();
+    let onto = move_box(&Doc::new(ARITH), Pos::new(2, 8), 0, -6).unwrap_err();
     assert!(onto.reason.contains("land on"), "{onto:?}");
-    let arm = move_box(ABS, Pos::new(12, 18), -1, 0).unwrap_err();
+    let arm = move_box(&Doc::new(ABS), Pos::new(12, 18), -1, 0).unwrap_err();
     assert!(arm.reason.contains("arm"), "{arm:?}");
 }
 
 // ---------------------------------------------------------------------------
 // P7: wiring edits and the palette.
 
-use text::{connect, disconnect, palette, place_node, remove_node, remove_wire};
+use crate::{connect, disconnect, palette, place_node, remove_node, remove_wire};
+
+fn edited_text(result: Result<Edited, Refusal>) -> Result<String, Refusal> {
+    result.map(|edited| edited.doc.text().to_owned())
+}
 
 /// Checks an edit's result is canonical, and returns it.
-fn canon(text: String) -> String {
+fn canon(edited: Edited) -> String {
+    let text = edited.doc.text().to_owned();
     assert_eq!(format(&text), text, "not canonical");
     text
 }
@@ -278,44 +284,44 @@ fn canon(text: String) -> String {
 #[test]
 fn a_second_sink_joins_the_wire_with_a_tee() {
     // 03-double from scratch: 𐑯 feeds 𐑐 once, then again through a tee.
-    let bare = canon(remove_wire(DOUBLE, Pos::new(5, 4)).unwrap());
+    let bare = canon(remove_wire(&Doc::new(DOUBLE), Pos::new(5, 4)).unwrap());
     assert!(lines(&bare, 5..7).starts_with(&format!("▶ 𐑯{}▶ 𐑐 ├", " ".repeat(7))), "{bare}");
-    let once = canon(connect(&bare, Pos::new(5, 0), Pos::new(5, 10)).unwrap());
+    let once = canon(connect(&Doc::new(&bare), Pos::new(5, 0), Pos::new(5, 10)).unwrap());
     assert!(!once.contains('┬') && !once.contains('┴'), "{once}");
-    let twice = canon(connect(&once, Pos::new(5, 0), Pos::new(6, 10)).unwrap());
+    let twice = canon(connect(&Doc::new(&once), Pos::new(5, 0), Pos::new(6, 10)).unwrap());
     assert!(lines(&twice, 5..7).contains('┬'), "{twice}");
     assert_eq!(outputs(&twice), outputs(DOUBLE));
 }
 
 #[test]
 fn disconnect_turns_the_tee_back_into_a_stroke() {
-    let text = canon(disconnect(DOUBLE, Pos::new(6, 10)).unwrap());
+    let text = canon(disconnect(&Doc::new(DOUBLE), Pos::new(6, 10)).unwrap());
     assert_eq!(lines(&text, 5..7), "▶ 𐑯 ──────▶ 𐑐 ├───────▶ 𐑬\n│         ▶   │       │");
     // The last branch takes the whole wire with it.
-    let bare = canon(disconnect(&text, Pos::new(5, 10)).unwrap());
+    let bare = canon(disconnect(&Doc::new(&text), Pos::new(5, 10)).unwrap());
     assert!(bare.contains(&format!("▶ 𐑯{}▶ 𐑐", " ".repeat(7))), "{bare}");
 }
 
 #[test]
 fn a_wired_sink_takes_no_second_wire() {
-    let refusal = connect(DOUBLE, Pos::new(5, 0), Pos::new(5, 10)).unwrap_err();
+    let refusal = connect(&Doc::new(DOUBLE), Pos::new(5, 0), Pos::new(5, 10)).unwrap_err();
     assert_eq!(refusal.at, Pos::new(5, 10));
     assert!(refusal.reason.contains("already has a wire"), "{refusal:?}");
 }
 
 #[test]
 fn connect_refuses_what_it_cannot_name_or_reach() {
-    let not_source = connect(DOUBLE, Pos::new(3, 3), Pos::new(5, 10)).unwrap_err();
+    let not_source = connect(&Doc::new(DOUBLE), Pos::new(3, 3), Pos::new(5, 10)).unwrap_err();
     assert!(not_source.reason.contains("starts a wire"), "{not_source:?}");
-    let not_sink = remove_wire(DOUBLE, Pos::new(5, 4)).unwrap();
-    let refusal = connect(&not_sink, Pos::new(5, 0), Pos::new(5, 14)).unwrap_err();
+    let not_sink = canon(remove_wire(&Doc::new(DOUBLE), Pos::new(5, 4)).unwrap());
+    let refusal = connect(&Doc::new(&not_sink), Pos::new(5, 0), Pos::new(5, 14)).unwrap_err();
     assert!(refusal.reason.contains("arrowheads"), "{refusal:?}");
     // 𐑯 lives outside the switch; 𐑚's input is inside its second arm.
-    let open = disconnect(ABS, Pos::new(14, 18)).unwrap();
-    let far = connect(&open, Pos::new(5, 0), Pos::new(14, 18)).unwrap_err();
+    let open = canon(disconnect(&Doc::new(ABS), Pos::new(14, 18)).unwrap());
+    let far = connect(&Doc::new(&open), Pos::new(5, 0), Pos::new(14, 18)).unwrap_err();
     assert!(far.reason.contains("different boxes or arms"), "{far:?}");
     // The arm's own input reaches it.
-    let near = canon(connect(&open, Pos::new(14, 12), Pos::new(14, 18)).unwrap());
+    let near = canon(connect(&Doc::new(&open), Pos::new(14, 12), Pos::new(14, 18)).unwrap());
     assert_eq!(outputs(&near), outputs(ABS));
 }
 
@@ -323,51 +329,53 @@ fn connect_refuses_what_it_cannot_name_or_reach() {
 fn an_inline_node_keeps_its_wires_and_a_merged_output_goes_whole() {
     let fanout = include_str!("../../../corpus/13-fanout.shaw");
     // 7 feeds 𐑖, and 𐑠's only branch is its output.
-    let inline = remove_wire(fanout, Pos::new(5, 4)).unwrap_err();
+    let inline = remove_wire(&Doc::new(fanout), Pos::new(5, 4)).unwrap_err();
     assert!(inline.reason.contains("𐑖"), "{inline:?}");
-    let last = disconnect(fanout, Pos::new(14, 26)).unwrap_err();
+    let last = disconnect(&Doc::new(fanout), Pos::new(14, 26)).unwrap_err();
     assert_eq!((last.kind, last.at), (RefusalKind::Target, Pos::new(14, 26)));
     assert!(last.reason.contains("𐑠"), "{last:?}");
     // abs's merged output: every stub and the run go with its wire.
-    let merged = canon(remove_wire(ABS, Pos::new(13, 28)).unwrap());
+    let merged = canon(remove_wire(&Doc::new(ABS), Pos::new(13, 28)).unwrap());
     let at = |row: usize, col: usize| merged.lines().nth(row).unwrap().chars().nth(col).unwrap_or(' ');
     assert!((10..=13).all(|row| (27..=33).all(|col| at(row, col) == ' ')), "{merged}");
     assert_eq!((at(10, 26), at(13, 26), at(13, 34)), ('▶', '▶', '▶'), "{merged}");
-    assert!(remove_wire(DOUBLE, Pos::new(3, 3)).unwrap_err().reason.contains("no wire"));
+    assert!(remove_wire(&Doc::new(DOUBLE), Pos::new(3, 3)).unwrap_err().reason.contains("no wire"));
 }
 
 #[test]
 fn a_node_comes_out_with_its_wires_and_goes_back() {
-    let gone = canon(remove_node(DOUBLE, Pos::new(4, 10)).unwrap());
+    let gone = canon(remove_node(&Doc::new(DOUBLE), Pos::new(4, 10)).unwrap());
     let blank = format!("│{}│", " ".repeat(21));
     let row = format!("▶ 𐑯{}▶ 𐑬", " ".repeat(19));
     assert_eq!(lines(&gone, 4..8), [blank.as_str(), &row, &blank, &blank].join("\n"));
-    let back = canon(place_node(&gone, Pos::new(4, 10), "𐑐", 2, 1).unwrap());
+    let back = place_node(&Doc::new(&gone), Pos::new(4, 10), "𐑐", 2, 1).unwrap().doc.text().to_owned();
+    assert_eq!(format(&back), back, "not canonical");
     assert_eq!(lines(&back, 5..7), "▶ 𐑯       ▶ 𐑐 ├       ▶ 𐑬\n│         ▶   │       │");
-    let mut text = back;
+    let mut doc = Doc::new(back);
     for (from, to) in [((5, 0), (5, 10)), ((5, 0), (6, 10)), ((5, 14), (5, 22))] {
-        text = canon(connect(&text, Pos::new(from.0, from.1), Pos::new(to.0, to.1)).unwrap());
+        let next = canon(connect(&doc, Pos::new(from.0, from.1), Pos::new(to.0, to.1)).unwrap());
+        doc = Doc::new(next);
     }
-    assert_eq!(outputs(&text), outputs(DOUBLE));
+    assert_eq!(outputs(doc.text()), outputs(DOUBLE));
 }
 
 #[test]
 fn placing_and_removing_refuse_with_reasons() {
-    let onto = place_node(DOUBLE, Pos::new(4, 3), "𐑐", 2, 1).unwrap_err();
+    let onto = place_node(&Doc::new(DOUBLE), Pos::new(4, 3), "𐑐", 2, 1).unwrap_err();
     assert!(onto.reason.contains("land on"), "{onto:?}");
-    let outside = place_node(DOUBLE, Pos::new(20, 30), "𐑐", 2, 1).unwrap_err();
+    let outside = place_node(&Doc::new(DOUBLE), Pos::new(20, 30), "𐑐", 2, 1).unwrap_err();
     assert!(outside.reason.contains("inside a definition"), "{outside:?}");
-    let arm = place_node(ABS, Pos::new(10, 20), "𐑖", 1, 1).unwrap_err();
+    let arm = place_node(&Doc::new(ABS), Pos::new(10, 20), "𐑖", 1, 1).unwrap_err();
     assert!(arm.reason.contains("arm"), "{arm:?}");
-    let latin = place_node(DOUBLE, Pos::new(8, 3), "x", 1, 1).unwrap_err();
+    let latin = place_node(&Doc::new(DOUBLE), Pos::new(8, 3), "x", 1, 1).unwrap_err();
     assert!(latin.reason.contains("Shavian"), "{latin:?}");
-    let definition = remove_node(DOUBLE, Pos::new(2, 0)).unwrap_err();
+    let definition = remove_node(&Doc::new(DOUBLE), Pos::new(2, 0)).unwrap_err();
     assert!(definition.reason.contains("only a node"), "{definition:?}");
 }
 
 #[test]
 fn the_palette_lists_primitives_then_definitions() {
-    let all = palette(DOUBLE, None);
+    let all = palette(&Doc::new(DOUBLE), None);
     let words: Vec<&str> = all.iter().map(|c| c.word.as_str()).collect();
     assert_eq!(
         words,
@@ -376,7 +384,7 @@ fn the_palette_lists_primitives_then_definitions() {
     assert_eq!((all[0].gloss.as_str(), all[0].mirror.as_deref()), ("add", Some("𐑚")));
     assert_eq!((all[5].inputs, all[5].outputs), (1, 2));
     assert_eq!((all[19].gloss.as_str(), all[19].inputs, all[19].outputs), ("𐑯 → 𐑬", 1, 1));
-    let dragging = palette(DOUBLE, Some(Pos::new(5, 0)));
+    let dragging = palette(&Doc::new(DOUBLE), Some(Pos::new(5, 0)));
     assert!(!dragging.iter().any(|c| c.inputs == 0), "{dragging:?}");
     assert_eq!(dragging.len(), all.len() - 1);
 }
@@ -389,8 +397,7 @@ use std::collections::HashMap;
 use shawline_grid::Grid;
 use shawline_shape::{EndKind, PortKind, recognize};
 
-use crate::Refusal;
-use text::{endpoints, preview, wire_sources};
+use crate::{endpoints, preview, wire_sources};
 
 #[test]
 fn a_leading_blank_line_shifts_what_the_corner_names() {
@@ -398,10 +405,10 @@ fn a_leading_blank_line_shifts_what_the_corner_names() {
     let shown = format!("\n{DOUBLE}");
     let node = recognize(&Grid::parse(&shown).unwrap()).boxes[1].rect;
     assert_eq!((node.top, node.left), (5, 10));
-    let gone = remove_node(&shown, Pos::new(5, 10)).unwrap();
-    assert_eq!(gone, remove_node(DOUBLE, Pos::new(4, 10)).unwrap());
+    let gone = edited_text(remove_node(&Doc::new(&shown), Pos::new(5, 10))).unwrap();
+    assert_eq!(gone, edited_text(remove_node(&Doc::new(DOUBLE), Pos::new(4, 10))).unwrap());
     // The canonical corner names nothing in the text as shown.
-    let stale = remove_node(&shown, Pos::new(4, 10)).unwrap_err();
+    let stale = remove_node(&Doc::new(&shown), Pos::new(4, 10)).unwrap_err();
     assert_eq!(stale.at, Pos::new(4, 10));
     assert!(stale.reason.contains("no box"), "{stale:?}");
 }
@@ -412,18 +419,18 @@ fn a_doubled_blank_line_shifts_the_second_definition() {
     let shown = DOUBLE.replacen("╯\n\n╭", "╯\n\n\n╭", 1);
     assert!(Doc::new(shown.as_str()).diagnostics().is_empty());
     // main's 21 feeds 𐑛𐑳𐑚𐑩𐑤 on row 14 of the canonical text, 15 here.
-    let wire = remove_wire(&shown, Pos::new(15, 6)).unwrap();
-    assert_eq!(wire, remove_wire(DOUBLE, Pos::new(14, 6)).unwrap());
-    let node = remove_node(&shown, Pos::new(14, 8)).unwrap();
-    assert_eq!(node, remove_node(DOUBLE, Pos::new(13, 8)).unwrap());
+    let wire = edited_text(remove_wire(&Doc::new(&shown), Pos::new(15, 6))).unwrap();
+    assert_eq!(wire, edited_text(remove_wire(&Doc::new(DOUBLE), Pos::new(14, 6))).unwrap());
+    let node = edited_text(remove_node(&Doc::new(&shown), Pos::new(14, 8))).unwrap();
+    assert_eq!(node, edited_text(remove_node(&Doc::new(DOUBLE), Pos::new(13, 8))).unwrap());
 }
 
 #[test]
 fn a_cell_of_a_filled_gap_names_its_wire() {
     // `21──▶`: the cell after 21 is wire here, and blank once formatted.
     let shown = DOUBLE.replace("│ 21 ───▶", "│ 21────▶");
-    let gone = remove_wire(&shown, Pos::new(14, 4)).unwrap();
-    assert_eq!(gone, remove_wire(DOUBLE, Pos::new(14, 6)).unwrap());
+    let gone = edited_text(remove_wire(&Doc::new(&shown), Pos::new(14, 4))).unwrap();
+    assert_eq!(gone, edited_text(remove_wire(&Doc::new(DOUBLE), Pos::new(14, 6))).unwrap());
     assert!(gone.contains("│ 21    ▶"), "{gone}");
 }
 
@@ -441,10 +448,10 @@ fn look_alike_wires_are_told_apart_by_place() {
 ╰───────────────────╯
 ";
     let shown = format!("\n\n{sheet}");
-    let left = remove_wire(&shown, Pos::new(6, 4)).unwrap();
-    assert_eq!(left, remove_wire(sheet, Pos::new(4, 4)).unwrap());
+    let left = edited_text(remove_wire(&Doc::new(&shown), Pos::new(6, 4))).unwrap();
+    assert_eq!(left, edited_text(remove_wire(&Doc::new(sheet), Pos::new(4, 4))).unwrap());
     assert!(left.contains("│            ───    │"), "{left}");
-    let right = remove_wire(&shown, Pos::new(6, 13)).unwrap();
+    let right = edited_text(remove_wire(&Doc::new(&shown), Pos::new(6, 13))).unwrap();
     assert!(right.contains("│  ───              │"), "{right}");
 }
 
@@ -533,9 +540,9 @@ struct Targets {
 }
 
 fn targets(src: &str) -> Targets {
-    let grid = Grid::parse(src).unwrap();
-    let d = recognize(&grid);
-    let starts = wire_sources(src);
+    let doc = Doc::new(src);
+    let d = doc.diagram().unwrap();
+    let starts = wire_sources(&doc);
     let mut wires = Vec::new();
     let mut pairs = Vec::new();
     for (w, start) in starts.iter().enumerate() {
@@ -544,7 +551,7 @@ fn targets(src: &str) -> Targets {
         wires.push(cells[cells.len() / 2]);
         for e in &d.wires[w].ends {
             if let EndKind::Port(p) = e.kind
-                && endpoints(src).1.iter().any(|s| s.at == p)
+                && endpoints(&doc).1.iter().any(|s| s.at == p)
             {
                 pairs.push((from, p));
             }
@@ -620,11 +627,11 @@ impl Agree {
 
     /// [`preview`], whose cells are carried back to compare.
     fn preview(&mut self, (src, all): (&str, &[Variant]), from: Pos, to: Pos) {
-        let want = preview(src, from, to);
+        let want = preview(&Doc::new(src), Anchor::Source(from), to).map(|p| p.path);
         *self.done.entry("preview").or_default() += usize::from(want.is_some());
         for v in self.pick(all) {
             let carried = want.as_ref().map(|path| path.iter().map(|&p| v.at(p)).collect());
-            let got = preview(&v.text, v.at(from), v.at(to));
+            let got = preview(&Doc::new(&v.text), Anchor::Source(v.at(from)), v.at(to)).map(|p| p.path);
             assert_eq!(got, carried, "preview {from} to {to} on {}\n{}", v.what, v.text);
         }
     }
@@ -645,26 +652,28 @@ fn every_edit_names_on_any_variant_what_it_names_on_canonical_text() {
         // A few targets of each kind, spread over the sheet, keep it quick.
         let spread = |n: usize, most: usize| n.div_ceil(most).max(1);
         for &at in t.wires.iter().step_by(spread(t.wires.len(), 6)) {
-            agree.check("remove_wire", sheet, &[at], &|s, p| remove_wire(s, p[0]));
+            agree.check("remove_wire", sheet, &[at], &|s, p| edited_text(remove_wire(&Doc::new(s), p[0])));
         }
         if let Some(&(from, _)) = t.pairs.first() {
-            let offered = |s: &str, p: &[Pos]| Ok(format!("{:?}", palette(s, Some(p[0]))));
+            let offered = |s: &str, p: &[Pos]| Ok(format!("{:?}", palette(&Doc::new(s), Some(p[0]))));
             agree.check("palette", sheet, &[from], &offered);
         }
         for &(from, to) in t.pairs.iter().step_by(spread(t.pairs.len(), 4)) {
-            agree.check("disconnect", sheet, &[to], &|s, p| disconnect(s, p[0]));
-            let Ok(open) = disconnect(src, to) else { continue };
+            agree.check("disconnect", sheet, &[to], &|s, p| edited_text(disconnect(&Doc::new(s), p[0])));
+            let Ok(open) = edited_text(disconnect(&Doc::new(src), to)) else { continue };
             let open = (open.as_str(), &variants(&open)[..]);
-            agree.check("connect", open, &[from, to], &|s, p| connect(s, p[0], p[1]));
+            agree.check("connect", open, &[from, to], &|s, p| edited_text(connect(&Doc::new(s), p[0], p[1])));
             // To the sink, and to the blank cell before it.
             agree.preview(open, from, to);
             agree.preview(open, from, Pos::new(to.row, to.col - 1));
         }
         for (corner, word, inputs, outputs) in &t.nodes {
-            agree.check("remove_node", sheet, &[*corner], &|s, p| remove_node(s, p[0]));
-            agree.check("move_box", sheet, &[*corner], &|s, p| move_box(s, p[0], 1, 0));
-            let Ok(bare) = remove_node(src, *corner) else { continue };
-            let place = |s: &str, p: &[Pos]| place_node(s, p[0], word, *inputs, *outputs);
+            agree.check("remove_node", sheet, &[*corner], &|s, p| edited_text(remove_node(&Doc::new(s), p[0])));
+            agree.check("move_box", sheet, &[*corner], &|s, p| edited_text(move_box(&Doc::new(s), p[0], 1, 0)));
+            let Ok(bare) = edited_text(remove_node(&Doc::new(src), *corner)) else { continue };
+            let place = |s: &str, p: &[Pos]| {
+                place_node(&Doc::new(s), p[0], word, *inputs, *outputs).map(|placed| placed.doc.text().to_owned())
+            };
             agree.check("place_node", (&bare, &variants(&bare)), &[*corner], &place);
         }
     }
@@ -692,16 +701,16 @@ fn a_move_far_past_the_sheet_is_refused_before_the_sheet_grows() {
     // Nothing encloses a definition, so only the sheet bounds its move.
     // Unbounded, these would grow the text to the box's new place first.
     for (dr, dc) in [(1 << 40, 0), (0, 1 << 40), (isize::MAX, isize::MAX)] {
-        let far = move_box(DOUBLE, Pos::new(2, 0), dr, dc).unwrap_err();
+        let far = move_box(&Doc::new(DOUBLE), Pos::new(2, 0), dr, dc).unwrap_err();
         assert_eq!(far.at, Pos::new(2, 0));
         assert!(far.reason.contains("too far past"), "{far:?}");
         assert_eq!(far.kind, RefusalKind::Blocked(Blockage::Edge));
     }
-    let before = move_box(DOUBLE, Pos::new(2, 0), -3, 0).unwrap_err();
+    let before = move_box(&Doc::new(DOUBLE), Pos::new(2, 0), -3, 0).unwrap_err();
     assert!(before.reason.contains("edge"), "{before:?}");
     // The box has room to go left, but its output's name doesn't.
     let named = "\n  ┌───┐\n𐑩 ◀   │\n  │   │\n  └───┘\n";
-    let name = move_box(named, Pos::new(1, 2), 0, -1).unwrap_err();
+    let name = move_box(&Doc::new(named), Pos::new(1, 2), 0, -1).unwrap_err();
     assert_eq!((name.kind, name.at), (RefusalKind::Blocked(Blockage::Edge), Pos::new(1, 2)));
 }
 
@@ -736,10 +745,10 @@ fn unreachable(width: usize, height: usize) -> String {
 #[test]
 fn a_search_that_gives_up_is_not_a_missing_path() {
     let (five, input) = (Pos::new(2, 3), Pos::new(3, 13));
-    let small = connect(&unreachable(30, 6), five, input).unwrap_err();
+    let small = connect(&Doc::new(unreachable(30, 6)), five, input).unwrap_err();
     assert!(small.reason.contains("no free path"), "{small:?}");
     // Too many cells to try them all within the budget.
-    let large = connect(&unreachable(250, 60), five, input).unwrap_err();
+    let large = connect(&Doc::new(unreachable(250, 60)), five, input).unwrap_err();
     assert!(large.reason.contains("gave up"), "{large:?}");
     assert_eq!(large.at, input);
 }
@@ -835,7 +844,7 @@ fn a_stroke_that_runs_into_another_can_be_removed() {
 │                   │
 ╰───────────────────╯
 ";
-    let gone = remove_wire(sheet, Pos::new(4, 10)).unwrap_or_else(|r| panic!("{r:?}"));
+    let gone = edited_text(remove_wire(&Doc::new(sheet), Pos::new(4, 10))).unwrap_or_else(|r| panic!("{r:?}"));
     assert!(gone.contains("│           │       │"), "{gone}");
     assert!(!Doc::new(gone.as_str()).diagnostics().iter().any(|d| d.code == "S010"), "{gone}");
 }

@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use shawline_doc::Doc;
 use shawline_grid::{Dir, Pos};
-use shawline_shape::structure::{Across, End, Routing, Structure, Term, TextPart, WirePart};
+use shawline_shape::structure::{Across, End, Routing, Structure, Term, TextPart, WirePart, end_term};
 use shawline_shape::TextKind;
 use shawline_shape::stroke::{E, W};
 
@@ -63,7 +63,7 @@ pub(crate) fn place_inline(doc: &Doc, at: Pos, word: &str) -> Result<Edited, Ref
     let ends: Vec<(bool, Term)> = wire
         .ends
         .iter()
-        .map(|e| (side.contains(&e.pos), end_term(&model, e)))
+        .map(|e| (side.contains(&e.pos), end_term(grid, diagram, e)))
         .collect();
     let count = |cells: &[Pos], into: bool| cells.iter().filter(|p| side.contains(p) == into).count();
     let owner = (0..diagram.boxes.len())
@@ -127,36 +127,6 @@ fn sides(model: &Model, w: usize, cut: &HashSet<Pos>, start: Pos) -> HashSet<Pos
         }
     }
     seen
-}
-
-/// The structure term of wire end `e`, as [`Structure::of`] records it.
-fn end_term(model: &Model, e: &shawline_shape::WireEnd) -> Term {
-    use shawline_shape::EndKind;
-    let text = |dir: Dir| across(model.grid, model.diagram, e.pos, dir).1;
-    let across_text = |dir: Dir| -> Across {
-        if !dir.is_horizontal() {
-            return Across::Nothing;
-        }
-        match text(dir) {
-            Some(t) => Across::Text(t),
-            None => {
-                let (gap, _) = across(model.grid, model.diagram, e.pos, dir);
-                let beyond = gap.last().copied().unwrap_or(e.pos).step(dir);
-                match beyond.filter(|q| q.col < model.grid.row(q.row).len()) {
-                    Some(q) if model.diagram.strokes.get(q).is_some() => Across::Stroke,
-                    _ => Across::Nothing,
-                }
-            }
-        }
-    };
-    let end = match e.kind {
-        EndKind::Port(p) => shawline_shape::structure::port_index(&model.diagram.boxes, p)
-            .map_or(End::Blocked, |(b, k)| End::Port(b, k)),
-        EndKind::Arrow => End::Arrow(across_text(e.facing)),
-        EndKind::Open => End::Open(across_text(e.facing)),
-        EndKind::Blocked => End::Blocked,
-    };
-    Term { facing: e.facing, end }
 }
 
 /// Splices out the inline node whose word is text `t` of the given sheet,

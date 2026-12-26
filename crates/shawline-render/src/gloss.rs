@@ -11,7 +11,8 @@ use shawline_grid::Pos;
 
 /// The readings laid out for one drawing and its hover targets.
 pub struct GlossLayout {
-    pub(crate) blocked: Vec<Vec<bool>>,
+    /// Sorted unique blocked column indices per row strip.
+    pub(crate) blocked: Vec<Vec<usize>>,
     pub(crate) words: Vec<Gloss>,
 }
 

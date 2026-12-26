@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use shawline_doc::Doc;
 use shawline_grid::{Grid, Pos, Rect};
 use shawline_shape::Diagram;
-use shawline_shape::structure::{Across, End, Mapping, Structure, Term};
+use shawline_shape::structure::{Across, End, Mapping, Structure, Term, port_map};
 
 use crate::Edited;
 
@@ -55,29 +55,18 @@ pub(crate) fn kept(old: &Doc, new: Doc) -> Edited {
     Edited { doc: new, map, tidied: tidied(old) }
 }
 
-/// The box at given cell `corner` moved by `dr`, `dc`, with what it holds
-/// and the names that follow its outputs. Boxes and texts are found by
-/// place in the drawing the move made, then by order in its tidied form,
-/// which the formatter keeps.
-pub(crate) fn moved(old: &Doc, corner: Pos, dr: isize, dc: isize, moved: crate::mover::Moved) -> Edited {
-    let sheets = crate::canon::Sheets::read(old, corner).expect("the move read this sheet");
-    let index = sheets
-        .given()
-        .1
-        .boxes
-        .iter()
-        .position(|b| (b.rect.top, b.rect.left) == (corner.row, corner.col))
-        .expect("the move found this box");
-    let (grid, diagram) = sheets.canon();
-    let shift = crate::mover::shift_of(grid, diagram, index, dr, dc);
+/// Completes a move's mapping by matching wires against the final tidied
+/// document; boxes and texts reuse the placement mapping computed during the
+/// move check, whose order the formatter preserves.
+pub(crate) fn moved(old: &Doc, mut moved: crate::mover::Moved) -> Edited {
+    let from = before(old);
+    let to = read(&moved.doc);
+    let shift = moved.shift;
     let trailing: std::collections::HashSet<Pos> =
-        shift.texts.iter().flat_map(|&t| diagram.texts[t].cells()).collect();
+        shift.texts.iter().flat_map(|&t| from.1.texts[t].cells()).collect();
     let cell = |p: Pos| Some(if shift.rect.contains(p) || trailing.contains(&p) { shift.pos(p) } else { p });
-    let drawn = read(&moved.drawn);
-    let mut map = map(before(old), drawn, cell);
-    let new = read(&moved.doc);
-    map.wires = wires(before(old), new, &map, &cell);
-    Edited { doc: moved.doc, map, tidied: tidied(old) }
+    moved.map.wires = wires(from, to, &moved.map, &cell);
+    Edited { doc: moved.doc, map: moved.map, tidied: moved.tidied }
 }
 
 /// Wires found by what they join, for a step whose boxes and texts `map`
@@ -124,8 +113,10 @@ fn carried(term: &Term, map: &Mapping) -> Option<Term> {
 /// wire naming nothing (a stray stroke) is found by a cell it kept.
 fn wires(from: Read, to: Read, map: &Mapping, cell: &impl Fn(Pos) -> Option<Pos>) -> Vec<Option<usize>> {
     let (old, new) = (from.1, to.1);
+    let old_ports = port_map(&old.boxes);
+    let new_ports = port_map(&new.boxes);
     let new_terms: Vec<Vec<Term>> =
-        (0..new.wires.len()).map(|w| Structure::wire(to.0, new, w).terms).collect();
+        (0..new.wires.len()).map(|w| Structure::wire_with_ports(to.0, new, w, &new_ports).terms).collect();
     let owner: HashMap<Term, usize> = new_terms
         .iter()
         .enumerate()
@@ -141,7 +132,7 @@ fn wires(from: Read, to: Read, map: &Mapping, cell: &impl Fn(Pos) -> Option<Pos>
     let mut taken = vec![false; new.wires.len()];
     let mut out = vec![None; old.wires.len()];
     for (w, slot) in out.iter_mut().enumerate() {
-        let all = Structure::wire(from.0, old, w).terms;
+        let all = Structure::wire_with_ports(from.0, old, w, &old_ports).terms;
         let terms: Vec<Term> = all.iter().filter(|t| names(t)).filter_map(|t| carried(t, map)).collect();
         let found = if terms.is_empty() && !all.iter().any(names) {
             elect(old.wires[w].cells.iter().filter_map(|&p| cell(p).and_then(|q| unnamed.get(&q)).copied()), &taken)

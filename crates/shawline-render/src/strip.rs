@@ -33,11 +33,11 @@ const SLACK: f64 = 1e-10;
 
 /// Every Shavian word in row-major order, with where the strip under its row
 /// shows its gloss (see [`Gloss::span`]).
-pub(crate) fn glosses(grid: &Grid, sheet: &Sheet, blocked: &[Vec<bool>]) -> Vec<Gloss> {
+pub(crate) fn glosses(grid: &Grid, sheet: &Sheet, width: usize, blocked: &[Vec<usize>]) -> Vec<Gloss> {
     let primitives = primitives(sheet);
     let mut out = Vec::new();
     for (row, columns) in blocked.iter().enumerate() {
-        let mut strip = Strip { blocked: columns, shown: Vec::new() };
+        let mut strip = Strip { width, blocked: columns, shown: Vec::new() };
         let cells = grid.row(row);
         let mut col = 0;
         while col < cells.len() {
@@ -71,8 +71,9 @@ pub(crate) fn glosses(grid: &Grid, sheet: &Sheet, blocked: &[Vec<bool>]) -> Vec<
 
 /// The strip under one row, as glosses are placed in it left to right.
 struct Strip<'a> {
-    /// Whether a vertical stroke crosses each column.
-    blocked: &'a [bool],
+    width: usize,
+    /// Sorted unique columns where a vertical stroke crosses this strip.
+    blocked: &'a [usize],
     /// The spans shown so far.
     shown: Vec<(f64, f64)>,
 }
@@ -86,12 +87,13 @@ impl Strip<'_> {
         }
         let half = n as f64 * ADVANCE / 2.0;
         let (left, right) = (centre - half, centre + half);
-        if left < 0.0 || right > self.blocked.len() as f64 {
+        if left < 0.0 || right > self.width as f64 {
             return None;
         }
         // Every column the span touches, counted as `gloss_clear` counts them.
-        let mut touched = (left.floor() as usize..).take_while(|&c| (c as f64) < right);
-        if touched.any(|c| self.blocked[c]) {
+        let start = left.floor() as usize;
+        let first = self.blocked.partition_point(|&c| c < start);
+        if self.blocked.get(first).is_some_and(|&c| (c as f64) < right) {
             return None;
         }
         let crowded = self.shown.iter().any(|&(l, r)| {
@@ -106,30 +108,41 @@ impl Strip<'_> {
     }
 }
 
-/// For the strip under each row, whether a vertical stroke crosses each
-/// column: a box's side runs through it, or the cell above connects south or
-/// the cell below connects north. Port arrowheads stacked on a side connect
-/// only across it, so the cells alone would miss the side between them.
-pub(crate) fn blocked(grid: &Grid, diagram: &Diagram) -> Vec<Vec<bool>> {
+/// For the strip under each row, the sorted unique columns where a vertical
+/// stroke crosses it: a box's side runs through it, or the cell above
+/// connects south or the cell below connects north. Port arrowheads stacked
+/// on a side connect only across it, so the cells alone would miss the side
+/// between them.
+pub(crate) fn blocked(grid: &Grid, diagram: &Diagram) -> Vec<Vec<usize>> {
     let connects = |p: Pos, d: Dir| diagram.strokes.get(p).is_some_and(|s| s.connects(d));
-    let mut out: Vec<Vec<bool>> = (0..grid.height())
-        .map(|row| {
-            (0..grid.width())
-                .map(|col| {
-                    connects(Pos::new(row, col), Dir::S) || connects(Pos::new(row + 1, col), Dir::N)
-                })
-                .collect()
-        })
-        .collect();
+    let height = grid.height();
+    let width = grid.width();
+    let mut out: Vec<Vec<usize>> = (0..height).map(|_| Vec::new()).collect();
+    for (row, cols) in out.iter_mut().enumerate() {
+        for col in 0..grid.row(row).len() {
+            if connects(Pos::new(row, col), Dir::S) {
+                cols.push(col);
+            }
+        }
+        for col in 0..grid.row(row + 1).len() {
+            if connects(Pos::new(row + 1, col), Dir::N) {
+                cols.push(col);
+            }
+        }
+    }
     for b in &diagram.boxes {
         let r = b.rect;
-        for row in r.top..r.bottom {
+        for row in r.top..r.bottom.min(height) {
             for col in [r.left, r.right] {
-                if let Some(cell) = out.get_mut(row).and_then(|cols| cols.get_mut(col)) {
-                    *cell = true;
+                if col < width {
+                    out[row].push(col);
                 }
             }
         }
+    }
+    for cols in &mut out {
+        cols.sort_unstable();
+        cols.dedup();
     }
     out
 }
@@ -140,7 +153,7 @@ pub(crate) fn blocked(grid: &Grid, diagram: &Diagram) -> Vec<Vec<bool>> {
 /// each box side and wire one unbroken line. A stroke that reaches a strip
 /// from one side only keeps its free end, as in the plain drawing. Only
 /// blocked columns are bridged, so no gloss is ever drawn across one.
-pub(crate) fn bridges(strokes: &[Stroke], blocked: &[Vec<bool>], pitch: f64) -> Vec<Stroke> {
+pub(crate) fn bridges(strokes: &[Stroke], blocked: &[Vec<usize>], pitch: f64) -> Vec<Stroke> {
     let mut count: HashMap<Key, usize> = HashMap::new();
     for s in strokes {
         let (a, b) = ends(&s.path);
@@ -153,7 +166,7 @@ pub(crate) fn bridges(strokes: &[Stroke], blocked: &[Vec<bool>], pitch: f64) -> 
     let one = |p: Point, ink: Ink| count.get(&key(p, ink)) == Some(&1);
     let mut out = Vec::new();
     for (row, cols) in blocked.iter().enumerate() {
-        for (col, _) in cols.iter().enumerate().filter(|&(_, &b)| b) {
+        for &col in cols {
             let x = (col as f64 + 0.5) * CELL_WIDTH;
             let top = Point::new(x, row as f64 * pitch + CELL_HEIGHT);
             let bottom = Point::new(x, (row + 1) as f64 * pitch);
@@ -214,4 +227,26 @@ fn primitives(sheet: &Sheet) -> HashMap<Pos, Prim> {
         walk(&def.body, &mut out);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Theme, render_with};
+
+    #[test]
+    fn ragged_document_gloss_layout_is_bounded() {
+        let src = format!("{}{}", "\n".repeat(32_767), " ".repeat(32_768));
+        let grid = Grid::parse(&src).unwrap();
+        let diagram = shawline_shape::recognize(&grid);
+        let (sheet, diags) = shawline_syntax::parse(&grid, &diagram);
+        assert!(diags.is_empty(), "{diags:?}");
+        let layout = crate::glosses(&grid, &diagram, &sheet);
+        assert_eq!(grid.width(), 32_768);
+        assert_eq!(layout.blocked.len(), grid.height());
+        assert!(layout.blocked.iter().all(Vec::is_empty));
+        assert!(layout.words().is_empty());
+        let svg = render_with(&grid, &diagram, Theme::LIGHT, Some(&layout));
+        assert!(svg.contains("</svg>"));
+    }
 }

@@ -264,7 +264,7 @@ fn a_gloss_never_covers_a_vertical_stroke() {
     let src = "┌───┐\n▶𐑺  │\n▶ 𐑺 │\n└───┘\n";
     assert_eq!(spans(src), [None, Some((1.75, 3.25))]);
     let g = grid(src);
-    assert!(strip::blocked(&g, &shawline_shape::recognize(&g))[1][0]);
+    assert!(strip::blocked(&g, &shawline_shape::recognize(&g))[1].contains(&0));
 }
 
 #[test]

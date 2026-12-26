@@ -354,16 +354,17 @@ impl Server {
     }
 
     fn diagnostics(&self, doc: &Doc) -> Vec<lsp_types::Diagnostic> {
+        let lines = position::Lines::new(doc.text());
         doc.diagnostics()
             .iter()
-            .map(|d| self.diagnostic(doc, d))
+            .map(|d| self.diagnostic(&lines, d))
             .collect()
     }
 
     /// `d` as published, so a code action can attach the very same one.
-    fn diagnostic(&self, doc: &Doc, d: &shawline_grid::Diagnostic) -> lsp_types::Diagnostic {
+    fn diagnostic(&self, lines: &position::Lines<'_>, d: &shawline_grid::Diagnostic) -> lsp_types::Diagnostic {
         lsp_types::Diagnostic {
-            range: position::cells_range(doc.text(), self.enc, d.at, 1),
+            range: position::cells_range_in(lines, self.enc, d.at, 1),
             severity: Some(match d.severity() {
                 Severity::Error => DiagnosticSeverity::ERROR,
                 Severity::Warning => DiagnosticSeverity::WARNING,
@@ -392,10 +393,11 @@ impl Server {
 
     fn semantic_tokens(&self, p: SemanticTokensParams) -> Option<SemanticTokensResult> {
         let doc = &self.docs.get(&p.text_document.uri)?.doc;
+        let lines = position::Lines::new(doc.text());
         let mut data = Vec::new();
         let (mut line, mut start) = (0, 0);
         for token in analysis::tokens(doc) {
-            let range = position::cells_range(doc.text(), self.enc, token.at, token.width);
+            let range = position::cells_range_in(&lines, self.enc, token.at, token.width);
             let (token_type, token_modifiers_bitset) = token.kind.encode();
             let delta_line = range.start.line - line;
             let delta_start = if delta_line == 0 {
@@ -498,8 +500,9 @@ impl Server {
         range: Range,
         repairs: impl FnOnce(&Doc) -> Vec<Repair>,
     ) -> Vec<CodeActionOrCommand> {
+        let lines = position::Lines::new(doc.text());
         let touched = |d: &shawline_grid::Diagnostic| {
-            actions::touches(position::cells_range(doc.text(), self.enc, d.at, 1), range)
+            actions::touches(position::cells_range_in(&lines, self.enc, d.at, 1), range)
         };
         if !doc.diagnostics().iter().any(touched) {
             return Vec::new();
@@ -511,7 +514,7 @@ impl Server {
                 CodeActionOrCommand::CodeAction(CodeAction {
                     title: fix.title,
                     kind: Some(CodeActionKind::QUICKFIX),
-                    diagnostics: Some(vec![self.diagnostic(doc, fix.diagnostic)]),
+                    diagnostics: Some(vec![self.diagnostic(&lines, fix.diagnostic)]),
                     edit: Some(workspace_edit(uri, edit)),
                     is_preferred: fix.preferred.then_some(true),
                     ..Default::default()

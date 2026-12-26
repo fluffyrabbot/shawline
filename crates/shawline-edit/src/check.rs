@@ -17,6 +17,7 @@ pub(crate) const DIAGNOSTICS: &str = "it would change what the program means";
 
 /// What a move shifts: some boxes with everything inside them, plus a few
 /// texts outside (a definition's output names).
+#[derive(Debug)]
 pub(crate) struct Shift {
     pub dr: isize,
     pub dc: isize,
@@ -39,13 +40,13 @@ impl Shift {
     }
 }
 
-/// `Ok` if `new` is `old` with `shift` applied; otherwise a sentence
-/// saying what changed.
+/// `Ok` with the placement mapping if `new` is `old` with `shift` applied;
+/// otherwise a sentence saying what changed.
 pub(crate) fn same(
     old: (&Grid, &Diagram),
     new: (&Grid, &Diagram),
     shift: &Shift,
-) -> Result<(), &'static str> {
+) -> Result<Mapping, &'static str> {
     let (og, od) = old;
     let (ng, nd) = new;
     if od.boxes.len() != nd.boxes.len() {
@@ -67,7 +68,7 @@ pub(crate) fn same(
         return Err("it would separate text from its place");
     }
     let expected = Structure::of(og, od).relabel(&map);
-    expected.expect(&Structure::of(ng, nd), Routing::Rerouted).map_err(|part| match part {
+    expected.expect(&Structure::of(ng, nd), Routing::Rerouted).map(|()| map).map_err(|part| match part {
         Part::Boxes => "it would change a box or what its ports meet",
         Part::Texts => "it would move text out of its box",
         Part::Wires => "it would change what a wire connects",

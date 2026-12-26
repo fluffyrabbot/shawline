@@ -15,6 +15,7 @@
 //! layer off, or peeking, needs no second reading and no second run.
 
 use std::cell::OnceCell;
+use std::collections::HashMap;
 
 use js_sys::{Array, Object, Reflect};
 use shawline_doc::TRACE_STEPS;
@@ -23,7 +24,7 @@ use shawline_edit::{Anchor, Axis, BoxKind, Edit, Followup, Insertion, NewSource,
 use shawline_grid::{Diagnostic, Dir, Pos, Rect};
 use shawline_render::{GlossLayout, Paper, Poster, SCALE, Theme};
 use shawline_share::LinkError;
-use shawline_shape::{Diagram, PortKind, Text, TextKind};
+use shawline_shape::{PortKind, Text, TextKind};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -189,6 +190,20 @@ impl Doc {
     ///   default arm.
     pub fn boxes(&self) -> Array {
         let Some(diagram) = self.0.diagram() else { return Array::new() };
+        let port_names: HashMap<Rect, HashMap<Pos, Pos>> = self
+            .0
+            .sheet()
+            .map(|sheet| {
+                sheet
+                    .definitions
+                    .iter()
+                    .map(|d| {
+                        let names = d.inputs.iter().chain(&d.outputs).map(|p| (p.arrow, p.name.at)).collect();
+                        (d.rect, names)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         // The text recognition put in box `b`'s top border or in its
         // divider on `row`.
         let titled = |b: usize, row: usize| -> JsValue {
@@ -216,7 +231,7 @@ impl Doc {
                 set(&o, "word", &word.map_or(JsValue::NULL, |t| text_object(t).into()));
                 set(&o, "title", &titled(i, b.rect.top));
                 set(&o, "gap", &b.title_gap.map_or(JsValue::NULL, |gap| columns(gap).into()));
-                let names = self.port_names(b.rect);
+                let names = port_names.get(&b.rect);
                 let ports = b.ports.iter().map(|p| {
                     let o = cell_object(p.pos);
                     set(&o, "side", &side(p.side).into());
@@ -225,8 +240,9 @@ impl Doc {
                         PortKind::Tee => "tee",
                     };
                     set(&o, "kind", &kind.into());
-                    let name = names.iter().find(|(arrow, _)| *arrow == p.pos).map(|(_, name)| *name);
-                    let name = name.and_then(|at| diagram.texts.iter().find(|t| t.pos == at));
+                    let name = names
+                        .and_then(|m| m.get(&p.pos).copied())
+                        .and_then(|at| diagram.text_at(at).map(|i| &diagram.texts[i]).filter(|t| t.pos == at));
                     set(&o, "name", &name.map_or(JsValue::NULL, |t| text_object(t).into()));
                     JsValue::from(o)
                 });
@@ -401,17 +417,6 @@ impl Doc {
                 JsValue::from(o)
             })
             .collect()
-    }
-}
-
-impl Doc {
-    /// The arrowhead and the name's first cell of each port of the
-    /// definition drawn at `rect`, as the syntax tree reads them; empty for
-    /// any other box.
-    fn port_names(&self, rect: Rect) -> Vec<(Pos, Pos)> {
-        let Some(sheet) = self.0.sheet() else { return Vec::new() };
-        let Some(def) = sheet.definitions.iter().find(|d| d.rect == rect) else { return Vec::new() };
-        def.inputs.iter().chain(&def.outputs).map(|p| (p.arrow, p.name.at)).collect()
     }
 }
 
@@ -621,6 +626,17 @@ pub fn trace(src: &str) -> Object {
 /// page wrote wrong is refused as `target`.
 #[wasm_bindgen]
 pub fn apply(doc: &Doc, edit: &JsValue) -> Object {
+    apply_inner(doc, edit, true)
+}
+
+/// Applies an edit without constructing a [`Mapping`]: for the layout worker,
+/// which only returns the resulting text and whether it was tidied.
+#[wasm_bindgen]
+pub fn apply_layout(doc: &Doc, edit: &JsValue) -> Object {
+    apply_inner(doc, edit, false)
+}
+
+fn apply_inner(doc: &Doc, edit: &JsValue, with_map: bool) -> Object {
     let edit = match edit_of(edit) {
         Ok(edit) => edit,
         Err(why) => return refused(Refusal::new(Pos::new(0, 0), RefusalKind::Target, why)),
@@ -629,7 +645,7 @@ pub fn apply(doc: &Doc, edit: &JsValue) -> Object {
     if let Edit::MakeRoom(inner) = &edit {
         return match shawline_edit::make_room(&doc.0, inner) {
             Ok(roomed) => {
-                let o = made(&doc.0, roomed.edited);
+                let o = made(&doc.0, roomed.edited, with_map);
                 let inserted = roomed.inserted.iter().map(|i| {
                     let o = cell_object(i.at);
                     set(&o, "axis", &i.axis.name().into());
@@ -643,7 +659,7 @@ pub fn apply(doc: &Doc, edit: &JsValue) -> Object {
         };
     }
     match shawline_edit::apply(&doc.0, &edit) {
-        Ok(edited) => made(&doc.0, edited),
+        Ok(edited) => made(&doc.0, edited, with_map),
         Err(refusal) => refused(refusal),
     }
 }
@@ -929,18 +945,22 @@ fn rect(value: &JsValue, key: &str) -> Result<Rect, String> {
     Ok(Rect { top: index(&r, "top")?, left: index(&r, "left")?, bottom: index(&r, "bottom")?, right: index(&r, "right")? })
 }
 
-/// `{ ok: true, doc, tidied, map }`, handing the revision and the mapping
-/// to JS, which must free both.
-fn made(input: &shawline_doc::Doc, edited: shawline_edit::Edited) -> Object {
-    // The map starts from the input's canonical revision (`Edited::map`).
-    let from = input.canonical().and_then(shawline_doc::Doc::diagram).cloned();
-    let to = edited.doc.diagram().cloned();
+/// `{ ok: true, doc, tidied, map }`, handing the revision and (when
+/// `with_map`) the mapping to JS, which must free both.
+fn made(input: &shawline_doc::Doc, edited: shawline_edit::Edited, with_map: bool) -> Object {
     let o = Object::new();
     set(&o, "ok", &true.into());
     set(&o, "tidied", &edited.tidied.into());
-    let map = match (from, to) {
-        (Some(from), Some(to)) => Mapping { from, to, map: edited.map }.into(),
-        _ => JsValue::NULL,
+    let map = if with_map {
+        // The map starts from the input's canonical revision (`Edited::map`).
+        let from = input.canonical().and_then(shawline_doc::Doc::diagram);
+        let to = edited.doc.diagram();
+        match (from, to) {
+            (Some(from), Some(to)) => Mapping::compact(from, to, edited.map).into(),
+            _ => JsValue::NULL,
+        }
+    } else {
+        JsValue::NULL
     };
     set(&o, "map", &map);
     set(&o, "doc", &Doc::from_revision(edited.doc).into());
@@ -958,14 +978,34 @@ fn refused(refusal: Refusal) -> Object {
     o
 }
 
+struct MappedBox {
+    rect: Rect,
+    parent: Option<usize>,
+}
+
+struct MappedText {
+    pos: Pos,
+    width: usize,
+    owner: Option<usize>,
+    title_of: Option<usize>,
+}
+
+struct TargetText {
+    pos: Pos,
+    width: usize,
+}
+
 /// Where an edit took the old sheet's parts (`Edited::map`), asked part by
 /// part: the page carries its selection and cursor through it. Every query
 /// names a part by its old cell and answers with the new one, or
 /// `undefined` when the edit removed it. Call `free()` when done.
 #[wasm_bindgen]
 pub struct Mapping {
-    from: Diagram,
-    to: Diagram,
+    from_boxes: Vec<MappedBox>,
+    to_boxes: Vec<Rect>,
+    /// In row-major order, matching `Diagram::texts`.
+    from_texts: Vec<MappedText>,
+    to_texts: Vec<TargetText>,
     map: shawline_edit::Mapping,
 }
 
@@ -975,14 +1015,14 @@ impl Mapping {
     /// left, bottom, right }`.
     pub fn map_box(&self, row: u32, col: u32) -> Option<Object> {
         let corner = at(row, col);
-        let i = self.from.boxes.iter().position(|b| (b.rect.top, b.rect.left) == (corner.row, corner.col))?;
-        Some(rect_object(self.to.boxes[(*self.map.boxes.get(i)?)?].rect))
+        let i = self.from_boxes.iter().position(|b| (b.rect.top, b.rect.left) == (corner.row, corner.col))?;
+        Some(rect_object(self.to_boxes[(*self.map.boxes.get(i)?)?]))
     }
 
     /// The text through the cell: its new `{ row, col, span }`, `span`
     /// being its width in cells.
     pub fn map_text(&self, row: u32, col: u32) -> Option<Object> {
-        let t = &self.to.texts[self.text(at(row, col))?.1];
+        let t = &self.to_texts[self.text(at(row, col))?.1];
         let o = cell_object(t.pos);
         set(&o, "span", &(t.width as u32).into());
         Some(o)
@@ -1004,40 +1044,53 @@ impl Mapping {
 }
 
 impl Mapping {
+    fn compact(from: &shawline_shape::Diagram, to: &shawline_shape::Diagram, map: shawline_edit::Mapping) -> Self {
+        Self {
+            from_boxes: from.boxes.iter().map(|b| MappedBox { rect: b.rect, parent: b.parent }).collect(),
+            to_boxes: to.boxes.iter().map(|b| b.rect).collect(),
+            from_texts: from
+                .texts
+                .iter()
+                .map(|t| MappedText { pos: t.pos, width: t.width, owner: t.owner, title_of: t.title_of })
+                .collect(),
+            to_texts: to.texts.iter().map(|t| TargetText { pos: t.pos, width: t.width }).collect(),
+            map,
+        }
+    }
+
     /// The old and new index of the text through `p`.
     fn text(&self, p: Pos) -> Option<(usize, usize)> {
-        let i = self
-            .from
-            .texts
-            .iter()
-            .position(|t| t.pos.row == p.row && (t.pos.col..t.pos.col + t.width).contains(&p.col))?;
-        Some((i, (*self.map.texts.get(i)?)?))
+        let i = self.from_texts.partition_point(|t| t.pos <= p).checked_sub(1)?;
+        let t = &self.from_texts[i];
+        (t.pos.row == p.row && p.col < t.pos.col + t.width)
+            .then_some(i)
+            .and_then(|i| Some((i, (*self.map.texts.get(i)?)?)))
     }
 
     fn cell(&self, p: Pos) -> Pos {
         if let Some((i, j)) = self.text(p) {
-            let (old, new) = (&self.from.texts[i], &self.to.texts[j]);
+            let (old, new) = (&self.from_texts[i], &self.to_texts[j]);
             let offset = (p.col - old.pos.col).min(new.width.saturating_sub(1));
             return Pos::new(new.pos.row, new.pos.col + offset);
         }
         let inside = |r: Rect| (r.top..=r.bottom).contains(&p.row) && (r.left..=r.right).contains(&p.col);
         let area = |r: Rect| (r.bottom - r.top + 1) * (r.right - r.left + 1);
-        let holder = (0..self.from.boxes.len())
-            .filter(|&b| inside(self.from.boxes[b].rect))
-            .min_by_key(|&b| area(self.from.boxes[b].rect));
+        let holder = (0..self.from_boxes.len())
+            .filter(|&b| inside(self.from_boxes[b].rect))
+            .min_by_key(|&b| area(self.from_boxes[b].rect));
         let corners = |r: Rect| [Pos::new(r.top, r.left), Pos::new(r.bottom, r.right)];
         // Pairs of an old cell and the cell it went to.
         let mut anchors: Vec<(Pos, Pos)> = Vec::new();
-        for (b, shape) in self.from.boxes.iter().enumerate() {
+        for (b, shape) in self.from_boxes.iter().enumerate() {
             let Some(Some(n)) = self.map.boxes.get(b) else { continue };
             if shape.parent == holder || Some(b) == holder {
-                anchors.extend(corners(shape.rect).into_iter().zip(corners(self.to.boxes[*n].rect)));
+                anchors.extend(corners(shape.rect).into_iter().zip(corners(self.to_boxes[*n])));
             }
         }
-        for (t, text) in self.from.texts.iter().enumerate() {
+        for (t, text) in self.from_texts.iter().enumerate() {
             let Some(Some(n)) = self.map.texts.get(t) else { continue };
             if text.owner == holder || (holder.is_some() && text.title_of == holder) {
-                anchors.push((text.pos, self.to.texts[*n].pos));
+                anchors.push((text.pos, self.to_texts[*n].pos));
             }
         }
         let distance = |q: Pos| p.row.abs_diff(q.row) + p.col.abs_diff(q.col);

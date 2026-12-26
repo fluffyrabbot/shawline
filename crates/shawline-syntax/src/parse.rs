@@ -106,8 +106,6 @@ struct Parser<'a> {
     /// Each definition's name without its namer dot, for definitions whose
     /// title is a `·`-word. Messages name a definition by it.
     definition_names: HashMap<usize, String>,
-    /// Every cell covered by a text run, to its index.
-    text_at: HashMap<Pos, usize>,
     /// Open wire ends facing W, by cell.
     open_w: HashMap<Pos, usize>,
     /// Free arrowheads pointing E, by cell.
@@ -144,7 +142,6 @@ pub fn parse(grid: &Grid, diagram: &Diagram) -> (Sheet, Vec<Diagnostic>) {
         ports: HashMap::new(),
         port_box: HashMap::new(),
         definition_names: HashMap::new(),
-        text_at: HashMap::new(),
         open_w: HashMap::new(),
         arrow_e: HashMap::new(),
         used: vec![false; diagram.texts.len()],
@@ -246,9 +243,6 @@ impl<'a> Parser<'a> {
     fn index(&mut self) {
         let d = self.d;
         for (i, t) in d.texts.iter().enumerate() {
-            for col in t.pos.col..t.pos.col + t.width {
-                self.text_at.insert(Pos::new(t.pos.row, col), i);
-            }
             self.used[i] = t.kind == TextKind::Comment;
             if let Some(b) = t.owner {
                 self.owned[b].push(i);
@@ -292,7 +286,7 @@ impl<'a> Parser<'a> {
     /// The text starting at the first non-space cell east of `p`.
     fn text_east(&self, p: Pos) -> Option<usize> {
         let q = self.east(p)?;
-        self.text_at.get(&q).copied().filter(|&i| self.d.texts[i].pos == q)
+        self.d.text_at(q).filter(|&i| self.d.texts[i].pos == q)
     }
 
     /// Top-level boxes are definitions; boxes in a definition or switch are

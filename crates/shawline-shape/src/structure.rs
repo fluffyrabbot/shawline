@@ -22,7 +22,7 @@ use std::collections::HashMap;
 
 use shawline_grid::{Code, Dir, Grid, Pos, Rect};
 
-use crate::{BoxShape, BoxStyle, Diagram, EndKind, PortKind, TextKind};
+use crate::{BoxShape, BoxStyle, Diagram, EndKind, PortKind, TextKind, WireEnd};
 
 /// A sheet's structure. Its indices are `Diagram` indices.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,8 +157,8 @@ impl Mapping {
 
     /// Box `i` of `from` to the box of `to` whose rectangle is `rect(i, r)`,
     /// where `r` is its rectangle in `from`; text `i` to the text of `to`
-    /// that starts at `pos(i, p)`; wire `i` to the wire of `to` with the
-    /// same cells. `None` where nothing is there.
+    /// that starts at `pos(i, p)`. `None` where nothing is there. `wires` is
+    /// left empty; callers that need wires compute them separately.
     pub fn by_place(
         from: &Diagram,
         to: &Diagram,
@@ -167,29 +167,11 @@ impl Mapping {
     ) -> Self {
         let boxes: HashMap<Rect, usize> = to.boxes.iter().enumerate().map(|(i, b)| (b.rect, i)).collect();
         let texts: HashMap<Pos, usize> = to.texts.iter().enumerate().map(|(i, t)| (t.pos, i)).collect();
-        let mut map = Self {
+        Self {
             boxes: from.boxes.iter().enumerate().map(|(i, b)| boxes.get(&rect(i, b.rect)).copied()).collect(),
             texts: from.texts.iter().enumerate().map(|(i, t)| texts.get(&pos(i, t.pos)).copied()).collect(),
             wires: Vec::new(),
-        };
-        map.map_wires(from, to, |p| p);
-        map
-    }
-
-    /// Sets `wires`: wire `i` of `from` to the wire of `to` whose cells are
-    /// exactly `cell` of its own, and `None` where no wire is.
-    pub fn map_wires(&mut self, from: &Diagram, to: &Diagram, cell: impl Fn(Pos) -> Pos) {
-        let key = |cells: &mut Vec<Pos>| {
-            cells.sort_unstable();
-            cells.clone()
-        };
-        let wires: HashMap<Vec<Pos>, usize> =
-            to.wires.iter().enumerate().map(|(i, w)| (key(&mut w.cells.clone()), i)).collect();
-        self.wires = from
-            .wires
-            .iter()
-            .map(|w| wires.get(&key(&mut w.cells.iter().map(|&p| cell(p)).collect())).copied())
-            .collect();
+        }
     }
 
     /// Whether every box and text has a place. Wires aren't counted: an
@@ -239,8 +221,9 @@ impl Structure {
             })
             .collect();
 
+        let ports = port_map(&diagram.boxes);
         let mut wires: Vec<WirePart> =
-            (0..diagram.wires.len()).map(|w| Structure::wire(grid, diagram, w)).collect();
+            (0..diagram.wires.len()).map(|w| Structure::wire_with_ports(grid, diagram, w, &ports)).collect();
         wires.sort();
 
         let mut codes: Vec<Code> =
@@ -371,20 +354,27 @@ impl Structure {
 
     /// Wire `w` of `diagram` as [`Structure::of`] records it.
     pub fn wire(grid: &Grid, diagram: &Diagram, w: usize) -> WirePart {
+        Self::wire_in(grid, diagram, w, |p| port_index(&diagram.boxes, p))
+    }
+
+    /// Wire `w` of `diagram` using a prebuilt [`port_map`] for bulk reads.
+    pub fn wire_with_ports(
+        grid: &Grid,
+        diagram: &Diagram,
+        w: usize,
+        ports: &HashMap<Pos, (usize, usize)>,
+    ) -> WirePart {
+        Self::wire_in(grid, diagram, w, |p| ports.get(&p).copied())
+    }
+
+    fn wire_in(
+        grid: &Grid,
+        diagram: &Diagram,
+        w: usize,
+        port: impl Fn(Pos) -> Option<(usize, usize)>,
+    ) -> WirePart {
         let wire = &diagram.wires[w];
-        let mut terms: Vec<Term> = wire
-            .ends
-            .iter()
-            .map(|e| {
-                let end = match e.kind {
-                    EndKind::Port(p) => port_index(&diagram.boxes, p).map_or(End::Blocked, |(b, k)| End::Port(b, k)),
-                    EndKind::Arrow => End::Arrow(across(grid, diagram, e.pos, e.facing)),
-                    EndKind::Open => End::Open(across(grid, diagram, e.pos, e.facing)),
-                    EndKind::Blocked => End::Blocked,
-                };
-                Term { facing: e.facing, end }
-            })
-            .collect();
+        let mut terms: Vec<Term> = wire.ends.iter().map(|e| end_term_with(grid, diagram, e, &port)).collect();
         terms.sort();
         WirePart { terms, tees: wire.tees.len(), crossings: wire.crossings.len() }
     }
@@ -412,9 +402,39 @@ impl Structure {
     }
 }
 
+/// The structure term of wire end `e`, as [`Structure::of`] records it.
+pub fn end_term(grid: &Grid, diagram: &Diagram, e: &WireEnd) -> Term {
+    end_term_with(grid, diagram, e, |p| port_index(&diagram.boxes, p))
+}
+
+fn end_term_with(
+    grid: &Grid,
+    diagram: &Diagram,
+    e: &WireEnd,
+    port: impl Fn(Pos) -> Option<(usize, usize)>,
+) -> Term {
+    let end = match e.kind {
+        EndKind::Port(p) => port(p).map_or(End::Blocked, |(b, k)| End::Port(b, k)),
+        EndKind::Arrow => End::Arrow(across(grid, diagram, e.pos, e.facing)),
+        EndKind::Open => End::Open(across(grid, diagram, e.pos, e.facing)),
+        EndKind::Blocked => End::Blocked,
+    };
+    Term { facing: e.facing, end }
+}
+
 /// The box and port index of the port at cell `p`.
 pub fn port_index(boxes: &[BoxShape], p: Pos) -> Option<(usize, usize)> {
     boxes.iter().enumerate().find_map(|(b, shape)| shape.ports.iter().position(|q| q.pos == p).map(|k| (b, k)))
+}
+
+/// Every port cell of `boxes` mapped to its `(box, port)` index, for bulk
+/// lookups.
+pub fn port_map(boxes: &[BoxShape]) -> HashMap<Pos, (usize, usize)> {
+    boxes
+        .iter()
+        .enumerate()
+        .flat_map(|(b, shape)| shape.ports.iter().enumerate().map(move |(k, p)| (p.pos, (b, k))))
+        .collect()
 }
 
 /// Each wire's terms, with as much of its routing as `routing` keeps,

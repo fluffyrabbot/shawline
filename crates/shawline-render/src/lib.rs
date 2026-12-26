@@ -189,7 +189,7 @@ fn draw(out: &mut String, attributes: &str, strokes: &[cells::Stroke], fills: &[
 /// Lays out the gloss strips from a grid, its diagram and its syntax tree.
 pub fn glosses(grid: &Grid, diagram: &Diagram, sheet: &Sheet) -> GlossLayout {
     let blocked = strip::blocked(grid, diagram);
-    let words = strip::glosses(grid, sheet, &blocked);
+    let words = strip::glosses(grid, sheet, grid.width(), &blocked);
     GlossLayout { blocked, words }
 }
 

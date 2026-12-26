@@ -7,7 +7,7 @@
 
 use lsp_types::{Position, PositionEncodingKind, Range};
 use shawline_doc::position as cells;
-pub use shawline_doc::position::{Encoding, line};
+pub use shawline_doc::position::{Encoding, Lines, line};
 use shawline_grid::Pos;
 
 /// Picks UTF-32 when the client offers it, else the mandatory UTF-16.
@@ -37,12 +37,30 @@ pub fn cell_to_lsp(text: &str, enc: Encoding, p: Pos) -> Position {
     Position::new(p.row as u32, cells::cell_units(text, enc, p))
 }
 
+/// The LSP position of character index `col` on line `row`, using cached
+/// line offsets.
+pub fn to_lsp_in(lines: &Lines<'_>, enc: Encoding, row: usize, col: usize) -> Position {
+    Position::new(row as u32, lines.units_before(enc, row, col))
+}
+
 /// The range covering `width` cells from grid cell `p`.
 pub fn cells_range(text: &str, enc: Encoding, p: Pos, width: usize) -> Range {
     let col = cells::raw_col(text, p);
+    let raw = cells::line(text, p.row);
     Range::new(
-        to_lsp(text, enc, p.row, col),
-        to_lsp(text, enc, p.row, col + width),
+        Position::new(p.row as u32, cells::units_before_line(raw, enc, col)),
+        Position::new(p.row as u32, cells::units_before_line(raw, enc, col + width)),
+    )
+}
+
+/// The range covering `width` cells from grid cell `p`, using cached line
+/// offsets.
+pub fn cells_range_in(lines: &Lines<'_>, enc: Encoding, p: Pos, width: usize) -> Range {
+    let col = lines.raw_col(p);
+    let raw = lines.line(p.row);
+    Range::new(
+        Position::new(p.row as u32, cells::units_before_line(raw, enc, col)),
+        Position::new(p.row as u32, cells::units_before_line(raw, enc, col + width)),
     )
 }
 
@@ -95,9 +113,9 @@ fn locate(text: &str, enc: Encoding, pos: Position) -> (usize, Position) {
     for (i, raw) in text.split('\n').enumerate() {
         if i == row {
             let l = raw.strip_suffix('\r').unwrap_or(raw);
-            let col = from_lsp(text, enc, pos).min(l.chars().count());
+            let col = cells::col_at_line(l, enc, pos.character).min(l.chars().count());
             let byte = l.char_indices().nth(col).map_or(l.len(), |(b, _)| b);
-            return (offset + byte, to_lsp(text, enc, row, col));
+            return (offset + byte, Position::new(row as u32, cells::units_before_line(l, enc, col)));
         }
         offset += raw.len() + 1;
     }
